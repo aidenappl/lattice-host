@@ -41,28 +41,30 @@ $vols = @(Get-CimInstance Win32_Volume -Filter "DriveType=3" | Where-Object { $_
 `
 
 const scriptInventory = `
-function Try($b) { try { & $b } catch { $null } }
+# OrNull runs a block and answers $null if it throws. (Not "Try": try is a
+# keyword, so "OrNull { ... }" parses as a try block with no catch.)
+function OrNull($b) { try { & $b } catch { $null } }
 $cs = Get-CimInstance Win32_ComputerSystem
 $bios = Get-CimInstance Win32_BIOS
 $os = Get-CimInstance Win32_OperatingSystem
 $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 $cpus = @(Get-CimInstance Win32_Processor)
 $arr = @(Get-CimInstance Win32_PhysicalMemoryArray)
-$vmhost = Try { Get-VMHost }
-$switches = @(Try { Get-VMSwitch })
+$vmhost = OrNull { Get-VMHost }
+$switches = @(OrNull { Get-VMSwitch })
 [pscustomobject]@{
   system = [pscustomobject]@{
     manufacturer = $cs.Manufacturer; model = $cs.Model; serial = $bios.SerialNumber
     bios_version = $bios.SMBIOSBIOSVersion
     bios_date = if ($bios.ReleaseDate) { $bios.ReleaseDate.ToUniversalTime().ToString('o') } else { $null }
-    secure_boot = Try { Confirm-SecureBootUEFI }
-    tpm = Try { [bool](Get-CimInstance -Namespace root/cimv2/Security/MicrosoftTpm Win32_Tpm) }
+    secure_boot = OrNull { Confirm-SecureBootUEFI }
+    tpm = OrNull { [bool](Get-CimInstance -Namespace root/cimv2/Security/MicrosoftTpm Win32_Tpm) }
   }
   cpu = [pscustomobject]@{
     model = $cpus[0].Name.Trim(); sockets = $cpus.Count
     cores = ($cpus | Measure-Object NumberOfCores -Sum).Sum; threads = ($cpus | Measure-Object NumberOfLogicalProcessors -Sum).Sum
     max_mhz = $cpus[0].MaxClockSpeed
-    base_mhz = Try { (Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0').'~MHz' }
+    base_mhz = OrNull { (Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0').'~MHz' }
     hypervisor_present = [bool]$cs.HypervisorPresent; firmware_virtualization = [bool]$cpus[0].VirtualizationFirmwareEnabled
   }
   memory = [pscustomobject]@{
@@ -74,12 +76,12 @@ $switches = @(Try { Get-VMSwitch })
         part_number = "$($_.PartNumber)".Trim(); manufacturer = "$($_.Manufacturer)".Trim() }
     })
   }
-  disks = @(Try { Get-PhysicalDisk } | ForEach-Object {
+  disks = @(OrNull { Get-PhysicalDisk } | ForEach-Object {
     [pscustomobject]@{ id = "$($_.DeviceId)"; model = $_.FriendlyName; serial = "$($_.SerialNumber)".Trim()
       firmware = $_.FirmwareVersion; size_bytes = [int64]$_.Size; media_type = "$($_.MediaType)"; bus_type = "$($_.BusType)" }
   })
   volumes = @(Get-CimInstance Win32_Volume -Filter "DriveType=3" | Where-Object { $_.DriveLetter } | ForEach-Object {
-    $bl = Try { (Get-BitLockerVolume -MountPoint $_.DriveLetter).ProtectionStatus.ToString() }
+    $bl = OrNull { (Get-BitLockerVolume -MountPoint $_.DriveLetter).ProtectionStatus.ToString() }
     [pscustomobject]@{ path = $_.Name; label = $_.Label; fs = $_.FileSystem; size_bytes = [int64]$_.Capacity
       free_bytes = [int64]$_.FreeSpace; bitlocker = if ($bl) { $bl } else { 'unknown' } }
   })
@@ -94,12 +96,12 @@ $switches = @(Try { Get-VMSwitch })
   os = [pscustomobject]@{
     edition = $os.Caption; version = "$($cv.DisplayVersion)"; build = $os.BuildNumber; ubr = [int]$cv.UBR
     install_date = $os.InstallDate.ToUniversalTime().ToString('o'); domain = $cs.Domain
-    timezone = (Get-TimeZone).Id; time_source = Try { (w32tm /query /source | Out-String).Trim() }
+    timezone = (Get-TimeZone).Id; time_source = OrNull { (w32tm /query /source | Out-String).Trim() }
     edition_id = $cv.EditionID
   }
   hyperv = [pscustomobject]@{
-    version = Try { (Get-Item "$env:windir\System32\vmms.exe").VersionInfo.ProductVersion }
-    numa_nodes = @(Try { Get-VMHostNumaNode }).Count
+    version = OrNull { (Get-Item "$env:windir\System32\vmms.exe").VersionInfo.ProductVersion }
+    numa_nodes = @(OrNull { Get-VMHostNumaNode }).Count
     vm_path = $vmhost.VirtualMachinePath; vhd_path = $vmhost.VirtualHardDiskPath
     live_migration = [bool]$vmhost.VirtualMachineMigrationEnabled
   }

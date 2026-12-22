@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -51,7 +52,7 @@ func (p PowerShell) JSON(ctx context.Context, name, script string, out any) erro
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	hideWindow(cmd)
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s: %w: %s", name, err, firstLine(stderr.String()))
+		return fmt.Errorf("%s: %w: %s", name, err, ErrSummary(stderr.String()))
 	}
 	return Decode(name, stdout.Bytes(), out)
 }
@@ -99,13 +100,30 @@ func Decode(name string, b []byte, out any) error {
 	return nil
 }
 
-func firstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
+var ansi = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+
+// ErrSummary is the part of PowerShell's stderr worth logging: up to three
+// meaningful lines joined with " | ". PowerShell puts the position first
+// ("At line:9 char:29"), echoes the source on "+ " lines and only then says
+// what is wrong ("The Try statement is missing its Catch or Finally block"),
+// so keeping just the first line lost the message. Echo lines and
+// "CategoryInfo"/"FullyQualifiedErrorId" trailers are dropped, colour codes
+// stripped, and the result capped at 600 bytes.
+func ErrSummary(stderr string) string {
+	var keep []string
+	for _, l := range strings.Split(ansi.ReplaceAllString(stderr, ""), "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" || strings.HasPrefix(l, "+") {
+			continue
+		}
+		keep = append(keep, l)
+		if len(keep) == 3 {
+			break
+		}
 	}
-	if len(s) > 300 {
-		s = s[:300]
+	s := strings.Join(keep, " | ")
+	if len(s) > 600 {
+		s = s[:600]
 	}
 	return s
 }

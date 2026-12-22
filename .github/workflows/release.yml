@@ -39,6 +39,31 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      # internal/pscheck parses every PowerShell script with pwsh and fails CI
+      # when pwsh is missing (CI=true), so make sure the runner has one: the
+      # self-hosted runner may not, and needs no sudo for this. Pinned and
+      # checked against the release's SHA-256.
+      - name: Set up PowerShell
+        env:
+          PWSH_VERSION: 7.4.6
+          PWSH_SHA_X64: 6f6015203c47806c5cc444c19d8ed019695e610fbd948154264bf9ca8e157561
+          PWSH_SHA_ARM64: c0159b03e85f44ae1e7697818a011558da6c813d0aae848bf5ac13bf435d8624
+        run: |
+          if command -v pwsh >/dev/null; then pwsh -NoProfile -c '$PSVersionTable.PSVersion.ToString()'; exit 0; fi
+          case "$(uname -m)" in
+            x86_64) arch=x64; sum=$PWSH_SHA_X64 ;;
+            aarch64|arm64) arch=arm64; sum=$PWSH_SHA_ARM64 ;;
+            *) echo "::error::no pwsh build for $(uname -m)"; exit 1 ;;
+          esac
+          dir="$RUNNER_TEMP/pwsh"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/p.tgz" "https://github.com/PowerShell/PowerShell/releases/download/v${PWSH_VERSION}/powershell-${PWSH_VERSION}-linux-${arch}.tar.gz"
+          echo "$sum  $dir/p.tgz" | sha256sum -c -
+          tar -xzf "$dir/p.tgz" -C "$dir" && rm "$dir/p.tgz"
+          chmod +x "$dir/pwsh"
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/pwsh" -NoProfile -c '$PSVersionTable.PSVersion.ToString()'
+
       - name: Test
         run: go vet ./... && go test ./...
 
