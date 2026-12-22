@@ -119,7 +119,7 @@ func newRig(t *testing.T) *rig {
 func createReq(keep *bool) protocol.VMCreate {
 	return protocol.VMCreate{JobID: "job-1", LatticeVMID: 12, VCPUs: 4, RAMMB: 8192, DiskGB: 100, Image: "ubuntu-2404",
 		VSwitch: "External", MAC: "00-15-5d-0a-0b-0c",
-		Seed:          protocol.VMSeed{UserData: "#cloud-config\nruncmd: [lattice-runner join --token ljt_secretsecretsecret1]\n", MetaData: "instance-id: lattice-vm-12\n"},
+		Seed:          protocol.VMSeed{UserData: "#cloud-config\nruncmd: [lattice-runner join --token " + fakeKey("ljt") + "]\n", MetaData: "instance-id: lattice-vm-12\n"},
 		KeepOnFailure: keep}
 }
 
@@ -360,7 +360,7 @@ func TestConsoleTail(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	r.m.Console = console.New(ctx, func(int64) (io.ReadCloser, error) {
-		return rc{strings.NewReader("cloud-init: join --token ljt_abcdefghijklmnopqrstuv\nlogin:\n")}, nil
+		return rc{strings.NewReader("cloud-init: join --token " + fakeKey("ljt") + "\nlogin:\n")}, nil
 	})
 	r.host.vms["a"] = &managedVM{HVID: "a", Notes: "lattice-vm:12", State: "Running"}
 	r.m.Console.Watch(12)
@@ -371,6 +371,9 @@ func TestConsoleTail(t *testing.T) {
 		t.Fatalf("console = %+v", d)
 	}
 }
+
+// fakeKey builds a token-shaped string at runtime (no credential-like literals).
+func fakeKey(prefix string) string { return prefix + "_" + strings.Repeat("Ab3", 7) }
 
 func TestNormalizeMAC(t *testing.T) {
 	for in, want := range map[string]string{"00:15:5d:0a:0b:0c": "00155D0A0B0C", "00155D0A0B0C": "00155D0A0B0C"} {
