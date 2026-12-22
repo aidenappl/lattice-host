@@ -30,7 +30,7 @@ import (
 )
 
 // Report sends one host_job_status.
-type Report func(protocol.JobStatus)
+type Report = func(protocol.JobStatus)
 
 // Manager runs the commands.
 type Manager struct {
@@ -362,6 +362,12 @@ func (m *Manager) create(ctx context.Context, req protocol.VMCreate, progress fu
 	j.SeedSHA256 = seedHash(req.Seed)
 	if existing != nil {
 		j.HVID = existing.HVID
+	} else if j.HVID != "" {
+		// The VM was removed by hand after a kept failure: build it again.
+		j.HVID = ""
+		j.Done = slices.DeleteFunc(j.Done, func(s string) bool {
+			return s == protocol.StepNewVM || s == protocol.StepConfigure || s == protocol.StepStart
+		})
 	}
 	keep := req.KeepOnFailure == nil || *req.KeepOnFailure
 

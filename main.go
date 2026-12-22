@@ -24,7 +24,9 @@ import (
 	"github.com/aidenappl/lattice-host/agent"
 	"github.com/aidenappl/lattice-host/client"
 	"github.com/aidenappl/lattice-host/collectors"
+	"github.com/aidenappl/lattice-host/console"
 	"github.com/aidenappl/lattice-host/env"
+	"github.com/aidenappl/lattice-host/hyperv"
 	"github.com/aidenappl/lattice-host/pdh"
 	"github.com/aidenappl/lattice-host/protocol"
 	"github.com/aidenappl/lattice-host/ps"
@@ -174,7 +176,18 @@ func runAgent(ctx context.Context) error {
 	}
 	coll := collectors.New(ps.PowerShell{}, sampler, env.Dir())
 	log.Printf("lattice-host %s starting: api %s, writable modules %v", env.Version, cfg.APIURL, cfg.WritableModules)
-	return agent.New(cfg, coll).Run(ctx, token)
+	a := agent.New(cfg, coll)
+	if cfg.Writable(protocol.ModuleHyperV) {
+		// Only now does anything here change the host (APL-930).
+		con := console.New(ctx, nil)
+		hv := hyperv.New(ps.PowerShell{Timeout: 30 * time.Minute}, env.Dir(), con)
+		a.Writers = map[string]agent.Writer{}
+		for _, cmd := range hyperv.Commands {
+			a.Writers[cmd] = hv.Handle
+		}
+		a.ConsoleSync = con.Sync
+	}
+	return a.Run(ctx, token)
 }
 
 // setupFileLog sends the service's log to ProgramData\Lattice\logs,
