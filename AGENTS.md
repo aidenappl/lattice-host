@@ -139,6 +139,7 @@ Not granted, so these report `unknown` or a fallback when run by the service: `v
 - **Read-only by default.** Nothing in this release may change the host. New write features must check `Config.Writable(module)` and refuse with `module_not_writable` otherwise. `writable_modules` is changed only by an operator on the host, never remotely.
 - **No arbitrary command endpoint.** Never add a message type that runs a script or command supplied by the API.
 - Never download or install updates in the read path: the updates collector only searches.
+- Plain `http://` api_url is refused unless the host is localhost/127.0.0.1/::1: join and host tokens never cross the network unencrypted.
 - Never log the host token or join token. Never print `host-token.bin`.
 - Keep `protocol/` identical to lattice-api's `socket/host_protocol.go`; coordinate before changing either.
 - Keep the release asset names; `/install/host` depends on them.
