@@ -24,6 +24,10 @@ import (
 // Join enrols the host with a single-use join token and returns its
 // long-lived host token.
 func Join(ctx context.Context, apiURL string, req protocol.JoinRequest) (protocol.JoinResponse, error) {
+	// Same rule as the socket: the join token must not cross the network in clear.
+	if _, err := SocketURL(apiURL); err != nil {
+		return protocol.JoinResponse{}, err
+	}
 	body, _ := json.Marshal(req)
 	u := strings.TrimRight(apiURL, "/") + "/api/hosts/join"
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
@@ -80,12 +84,25 @@ func SocketURL(apiURL string) (string, error) {
 	case "https":
 		u.Scheme = "wss"
 	case "http":
+		// The host token rides on the upgrade request: plain HTTP only to
+		// this machine (dev, tests).
+		if !isLoopback(u.Hostname()) {
+			return "", fmt.Errorf("api_url must be https for %s (plain http is only allowed for localhost)", u.Hostname())
+		}
 		u.Scheme = "ws"
 	default:
 		return "", fmt.Errorf("api_url must be http(s), got %q", apiURL)
 	}
 	u.Path += "/ws/host"
 	return u.String(), nil
+}
+
+func isLoopback(host string) bool {
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
 }
 
 // Timings match the worker socket: the API pings every 25 s and drops a

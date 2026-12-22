@@ -40,8 +40,18 @@ func TestSocketURL(t *testing.T) {
 			t.Errorf("SocketURL(%q) = %q, %v", in, got, err)
 		}
 	}
-	if _, err := SocketURL("ftp://x"); err == nil {
-		t.Error("accepted ftp")
+	for _, bad := range []string{"ftp://x", "http://lattice-api.appleby.cloud", "http://10.0.0.5:8000", "ws://localhost"} {
+		if _, err := SocketURL(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	for _, ok := range []string{"http://127.0.0.1:8000", "http://[::1]:8000", "http://LOCALHOST"} {
+		if _, err := SocketURL(ok); err != nil {
+			t.Errorf("refused loopback %q: %v", ok, err)
+		}
+	}
+	if _, err := Join(context.Background(), "http://lattice-api.appleby.cloud", protocol.JoinRequest{}); err == nil {
+		t.Error("Join sent a join token over plain http")
 	}
 }
 
