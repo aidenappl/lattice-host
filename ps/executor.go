@@ -46,7 +46,7 @@ func (p PowerShell) JSON(ctx context.Context, name, script string, out any) erro
 		path = "powershell.exe"
 	}
 	cmd := exec.CommandContext(ctx, path, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "-")
-	cmd.Stdin = strings.NewReader(prelude + script)
+	cmd.Stdin = strings.NewReader(StdinPayload(script))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	hideWindow(cmd)
@@ -56,12 +56,42 @@ func (p PowerShell) JSON(ctx context.Context, name, script string, out any) erro
 	return Decode(name, stdout.Bytes(), out)
 }
 
-// Decode parses a script's output. Empty output (a script that found nothing)
-// leaves out untouched.
+// StdinPayload is the one line PowerShell reads from stdin.
+//
+// With "-Command -" PowerShell runs stdin line by line, as if typed at a
+// prompt: a statement spread over lines (a multi-line [pscustomobject]@{ … })
+// never completes, nothing is printed and the exit code is 0. That emptied
+// every inventory and capacity report on real hosts (v0.0.4). So the script
+// travels base64-encoded inside a single line and runs through
+// Invoke-Expression; -EncodedCommand is avoided because its command line is
+// capped at 32K characters. A terminating error writes to stderr and exits 1.
+func StdinPayload(script string) string {
+	b64 := base64.StdEncoding.EncodeToString([]byte(prelude + script))
+	return "try { Invoke-Expression ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + b64 +
+		"'))) } catch { [Console]::Error.WriteLine($_); exit 1 }\n"
+}
+
+// mayBeEmpty names the scripts whose JSON is a list that can be empty:
+// ConvertTo-Json prints nothing for an empty @(). Every other script ends by
+// printing an object, so no output means it did not run (see StdinPayload).
+var mayBeEmpty = map[string]bool{
+	"vm_find":        true, // no VM carries the marker
+	"updates_search": true, // nothing to install
+	"vms_running":    true, // no managed VM is running
+}
+
+// MayBeEmpty reports whether a script may legitimately print nothing.
+func MayBeEmpty(name string) bool { return mayBeEmpty[name] }
+
+// Decode parses a script's output. Empty output leaves out untouched for the
+// scripts MayBeEmpty allows and is an error for every other one.
 func Decode(name string, b []byte, out any) error {
 	b = bytes.TrimSpace(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")))
 	if len(b) == 0 {
-		return nil
+		if MayBeEmpty(name) {
+			return nil
+		}
+		return fmt.Errorf("%s: powershell printed nothing", name)
 	}
 	if err := json.Unmarshal(b, out); err != nil {
 		return fmt.Errorf("%s: decode: %w", name, err)
