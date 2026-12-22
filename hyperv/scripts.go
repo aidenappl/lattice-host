@@ -91,3 +91,13 @@ if ($vm) {
 }
 [pscustomobject]@{ ok = $true } | ConvertTo-Json -Compress
 `
+
+// scriptSeedDetach removes DVD drives holding this VM's seed.iso (DVD drives
+// on SCSI can be removed while a Gen 2 VM runs).
+const scriptSeedDetach = `
+$vm = Get-VM -Id $p.hv_id
+if ($vm.Notes -notmatch ('(^|\s)lattice-vm:' + [string]$p.id + '(\s|$)')) { throw 'refusing to change a VM Lattice does not manage' }
+$d = @(Get-VMDvdDrive -VM $vm | Where-Object { $_.Path -and ($p.isos -contains $_.Path) })
+$d | Remove-VMDvdDrive
+[pscustomobject]@{ removed = $d.Count } | ConvertTo-Json -Compress
+`

@@ -1,0 +1,36 @@
+#cloud-config
+# Lattice worker seed (NoCloud user-data) for the ubuntu-2404 image.
+# lattice-api (APL-930 / T7) fills every double-brace placeholder with a JSON-encoded
+# value (a quoted string, or an array for ssh_authorized_keys) and sends the
+# result as vm_create seed.user_data. JSON is valid YAML, so no value can
+# break out of its field. See AGENTS.md "Golden image" for the contract.
+hostname: {{hostname}}
+fqdn: {{hostname}}
+preserve_hostname: false
+manage_etc_hosts: true
+
+users:
+  - name: lattice
+    gecos: Lattice admin
+    groups: [sudo, docker]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+    ssh_authorized_keys: {{ssh_authorized_keys}}
+
+ssh_pwauth: false
+disable_root: true
+
+# Enrol the runner: write its .env (0600) from argv, never through a shell
+# string, then start it. The runner's own unit is baked in, disabled.
+runcmd:
+  - - sh
+    - -c
+    - 'umask 077 && printf "ORCHESTRATOR_URL=%s\nWORKER_TOKEN=%s\nWORKER_NAME=%s\n" "$1" "$2" "$3" > /opt/lattice-runner/.env'
+    - lattice-seed
+    - {{orchestrator_url}}
+    - {{worker_token}}
+    - {{worker_name}}
+  - [systemctl, enable, --now, lattice-runner.service]
+
+final_message: "lattice worker seed applied after $UPTIME s"

@@ -137,7 +137,7 @@ func (c *Collector) lastCapacity() *capacityRaw {
 }
 
 // Images reads the local image registry: images/<name>/manifest.json.
-// Phase 2 (APL-928) writes it; until then the list is empty.
+// "lattice-host image import" writes it (imagestore).
 func (c *Collector) Images() []protocol.Image {
 	out := []protocol.Image{}
 	manifests, _ := filepath.Glob(filepath.Join(c.Dir, "images", "*", "manifest.json"))

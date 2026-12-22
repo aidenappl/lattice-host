@@ -11,7 +11,7 @@ What it does **not** own: anything Docker (`lattice-runner` runs inside the Linu
 
 | Module | Commands | Status |
 |--------|----------|--------|
-| `hyperv` | `vm_create`, `vm_start`, `vm_stop`, `vm_resize`, `vm_delete`, `vm_console` | built (APL-930) |
+| `hyperv` | `vm_create`, `vm_start`, `vm_stop`, `vm_resize`, `vm_delete`, `vm_console`, `vm_seed_detach` | built (APL-930) |
 | `windows.updates` | `updates_install` | built (APL-931) |
 | `windows.licence` | `licence_rearm` | built (APL-931) |
 | `windows.reboot` | `host_reboot` | built (APL-931) |
@@ -39,7 +39,9 @@ agent/             collection schedule, payload replay on reconnect, command han
 winops/            windows.updates / windows.licence / windows.reboot: updates_install, licence_rearm, host_reboot
 hyperv/            the hyperv module: vm_* commands, step journal, rollback; PowerShell in scripts.go
 console/           COM1 capture per managed VM (named pipe → rolling buffer), secret redaction
-seed/              NoCloud seed ISO writer (ISO 9660 + Joliet, label CIDATA), pure Go
+seed/              NoCloud seed ISO writer
+imagestore/        golden image registry: import (copy + sha256), list, verify, prune to 2 per name
+images/ubuntu-2404/  Packer hyperv-iso template, provision/cleanup scripts, cloud-init seed templates (images_test.go checks the seed contract) (ISO 9660 + Joliet, label CIDATA), pure Go
 collectors/        capacity, metrics, inventory, health, updates; PowerShell scripts in scripts.go
   testdata/        PowerShell 5.1 output fixtures the tests replay
 ps/                Executor interface, the real PowerShell executor, Fake, List[T] for PS's array quirk
@@ -128,7 +130,40 @@ One PowerShell collector runs at a time (`agent.psMu`). Budget: under 1 % CPU an
 - **`vm_create`**, idempotent on `lattice_vm_id`, journalled in `jobs\vm-<id>.json` (paths, Hyper-V id, completed steps, the seed's SHA-256 but never the seed: it holds a join token). Steps: `clone_image` (full copy of `images\<image>\…vhdx` to `<storage>\lattice-vm-<id>\disk0.vhdx`; no differencing disks) → `resize_disk` (`Resize-VHD` to `disk_gb`) → `seed_iso` (`seed.iso`, rewritten on every retry so a fresh join token takes effect) → `new_vm` (Gen 2, Notes set in the same run) → `configure` (vCPUs, static memory = `ram_mb`, Secure Boot template MicrosoftUEFICertificateAuthority, static MAC, optional VLAN, seed DVD, COM1 → `\\.\pipe\lattice-vm-<id>`, automatic start with delay, stop action ShutDown) → `start`. A repeat resumes after the last completed step; a finished VM answers at once (one found without a journal is adopted). On failure the VM is kept (`keep_on_failure`, default true) so the API can offer Retry/Destroy; with `keep_on_failure: false` the completed steps are rolled back (VM removed, its files deleted, journal dropped).
 - **`vm_start`**; **`vm_stop`**: guest shutdown, power-off after `timeout_s` (default 120) or at once with `force`; **`vm_resize`**: disk grows online (never shrinks); a CPU/RAM change stops the VM, applies, and starts it again if it was running, even when the change failed.
 - **`vm_delete`**: power off, `Remove-VM`, then delete files only inside its own `lattice-vm-<id>` folder (disk, seed ISO); anything attached from elsewhere is left and listed in `detail.skipped_files`. Deleting a VM that is already gone succeeds.
+- **`vm_seed_detach`** `{job_id, lattice_vm_id}`: removes the DVD drive holding the VM's `seed.iso` (works while running) and deletes the file, only from the VM's own `lattice-vm-<id>` folder; other ISOs stay. Idempotent. Detail `{removed_drives, deleted_iso}`.
 - **`vm_console`**: the last `lines` (default 200, max 2000) of COM1 from a 256 KB rolling buffer per VM, ANSI stripped, credentials redacted (`token=…`, `--token …`, `password: …`, prefixed keys like `ljt_…`, JWTs, bearer tokens). Capture starts with `vm_create`/`vm_start` and follows the managed VMs in each capacity snapshot.
+
+**Golden image (`images/ubuntu-2404/`, APL-928).** Packer `hyperv-iso`, built on a Hyper-V host: Ubuntu 24.04 LTS, Gen 2, Secure Boot template MicrosoftUEFICertificateAuthority, Docker CE, lattice-runner built from its latest release tag into `/opt/lattice-runner` with its systemd unit installed **but not enabled and with no `.env`** (the unit is byte-identical to lattice-runner `cmd/setup.go` `serviceTemplate`; a test checks this when the runner repo is checked out next to this one), Go (the runner's `update.sh` rebuilds from source), `linux-tools-virtual`/`linux-cloud-tools-virtual`/`hyperv-daemons` (`hv-kvp-daemon` reports the guest IP to the host), cloud-init limited to `datasource_list: [ NoCloud, None ]` with growpart/resize_rootfs, serial console on ttyS0 (115200) and a getty there, snapd and `systemd-networkd-wait-online` off for a fast first boot. `cleanup.sh` removes everything per-machine or secret: `.env`, SSH host keys, machine-id, cloud-init state, apt lists; the `packer` build user is locked, loses sudo and is deleted by cloud-init on first boot.
+
+Build and register (on the host, as an administrator, ~15 GB free):
+
+```powershell
+cd images\ubuntu-2404
+packer init .
+packer build -var "switch_name=External" .
+lattice-host image import "output\ubuntu-2404\Virtual Hard Disks\ubuntu-2404.vhdx" --name ubuntu-2404 --os "Ubuntu 24.04 LTS"
+lattice-host image list      # what host_capacity reports
+lattice-host image verify    # re-hash against the manifests
+```
+
+`image import` copies the VHDX to `images\<name>\<name>-<version>.vhdx` (version defaults to the file's date, `YYYY.MM.DD`), hashing as it copies, then atomically replaces `manifest.json` (`name`, `os`, `version`, `path`, `sha256`, `size_bytes`, `built_at`) and keeps only the current and previous file. Clones are full copies, so replacing an image never affects existing VMs. **Rebuild monthly** (security updates; the first boot doesn't run `apt upgrade`), and whenever lattice-runner ships a release that new workers must start on; `POST /images/build` from the API comes later. The ISO checksum is read from Ubuntu's `SHA256SUMS`; bump `iso_url` when a new 24.04 point release ships.
+
+**Seed contract (what lattice-api fills for `vm_create`).** Templates are in `images/ubuntu-2404/cloud-init/`. Every `{{name}}` is replaced by the **JSON encoding** of its value (strings become quoted strings, lists become arrays). JSON is valid YAML, so no value can break out of its field, and the runner's settings reach `.env` as separate argv elements, never through a shell string.
+
+| File → payload field | Placeholder | Value |
+|---|---|---|
+| `user-data.tmpl` → `seed.user_data` | `hostname` | DNS label, e.g. `lattice-vm-12` |
+| | `ssh_authorized_keys` | array of OpenSSH public keys for the `lattice` admin user (sudo, docker group, no password; password SSH is off) |
+| | `orchestrator_url` | runner WebSocket URL, `wss://…/ws/worker` |
+| | `worker_token` | the worker's token (lattice-runner `WORKER_TOKEN`); no newlines |
+| | `worker_name` | runner name, usually the hostname |
+| `meta-data.tmpl` → `seed.meta_data` | `instance_id` | unique per seed (e.g. `lattice-vm-12-<attempt>`): a new id makes cloud-init run again on a retry |
+| | `hostname` | as above |
+| `network-config.dhcp` → `seed.network_config` (optional) | `mac` | the VM's MAC as `00:15:5d:0a:0b:0c` (lowercase, colons) |
+
+**The seed ISO carries the worker token.** Once the runner has connected, lattice-api sends `vm_seed_detach` for the VM, which detaches the seed DVD and deletes `seed.iso`; rotating the token afterwards is still recommended. A retry of `vm_create` before then rewrites the seed.
+
+The "runner join" is the user-data `runcmd`: write `/opt/lattice-runner/.env` (mode 0600) with `ORCHESTRATOR_URL`, `WORKER_TOKEN`, `WORKER_NAME`, then `systemctl enable --now lattice-runner.service`. cloud-init keeps user-data root-only under `/var/lib/cloud`, and the seed ISO stays attached; treat the token as single-use and have the API rotate it once the runner connects.
 
 **Windows maintenance (`winops/`, APL-931).** The API plans, drains workers and shuts VMs down; the host does only the single local step it is sent, one maintenance command at a time (`vm_busy` otherwise). Each needs its own module in `writable_modules`.
 
@@ -136,7 +171,7 @@ One PowerShell collector runs at a time (`agent.psMu`). Budget: under 1 % CPU an
 - **`licence_rearm`** (`windows.licence`) `{job_id}`: refused with `licence_not_eval` unless the licence name/description says evaluation, `no_rearms_left` at zero; then `SoftwareLicensingService.ReArmWindows` (step `rearm`). Takes effect after a reboot; verify the new expiry in the next `host_updates.licence`.
 - **`host_reboot`** (`windows.reboot`) `{job_id, reason, delay_s? (default 30, max 600), allow_running_vms?}`: refused with `vms_running` (detail lists them) while any `lattice-vm:` VM is not Off, unless `allow_running_vms`. Schedules `shutdown.exe /r /d p:2:17` with the comment `Lattice: <reason>` (System event log) and reports succeeded once scheduled; the agent reconnecting after boot is the verification.
 
-**Files on the host** (`C:\ProgramData\Lattice`, `LATTICE_HOST_DIR` overrides): `host.yaml`, `host-token.bin`, `state.json`, `logs\lattice-host.log` (rolled at 10 MB), `images\<name>\manifest.json` (phase 2), `jobs\vm-<id>.json` (create journals).
+**Files on the host** (`C:\ProgramData\Lattice`, `LATTICE_HOST_DIR` overrides): `host.yaml`, `host-token.bin`, `state.json`, `logs\lattice-host.log` (rolled at 10 MB), `images\<name>\manifest.json` + `<name>-<version>.vhdx` (golden images), `jobs\vm-<id>.json` (create journals).
 
 ### Service account and rights
 
@@ -168,6 +203,7 @@ Not granted, so these report `unknown` or a fallback when run by the service: `v
 - **Read-only by default.** Nothing may change the host unless its module is in `writable_modules`; the agent refuses with `module_not_writable` otherwise. `writable_modules` is changed only by an operator on the host, never remotely.
 - The `hyperv` module touches only VMs marked `lattice-vm:<id>` and deletes files only inside that VM's own folder. Keep both checks (Go and the PowerShell) when changing it.
 - Never persist or log a seed's contents: user-data carries a join token.
+- Nothing secret goes into the golden image. If you add a placeholder or rename one, update the table above, `images_test.go`, and tell whoever owns lattice-api's VM flow (it fills exactly that set).
 - **No arbitrary command endpoint.** Never add a message type that runs a script or command supplied by the API.
 - Never download or install updates in the read path: the updates collector only searches.
 - Plain `http://` api_url is refused unless the host is localhost/127.0.0.1/::1: join and host tokens never cross the network unencrypted.

@@ -51,7 +51,7 @@ func New(exec ps.Executor, dir string, con *console.Manager) *Manager {
 }
 
 // Commands are the message types this module handles.
-var Commands = []string{protocol.MsgVMCreate, protocol.MsgVMStart, protocol.MsgVMStop, protocol.MsgVMResize, protocol.MsgVMDelete, protocol.MsgVMConsole}
+var Commands = []string{protocol.MsgVMCreate, protocol.MsgVMStart, protocol.MsgVMStop, protocol.MsgVMResize, protocol.MsgVMDelete, protocol.MsgVMConsole, protocol.MsgVMSeedDetach}
 
 // jobError carries a protocol error code with its cause.
 type jobError struct {
@@ -127,6 +127,8 @@ func (m *Manager) Handle(ctx context.Context, kind string, payload json.RawMessa
 		}
 	case protocol.MsgVMDelete:
 		detail, err = m.delete(ctx, ref.LatticeVMID, progress)
+	case protocol.MsgVMSeedDetach:
+		detail, err = m.seedDetach(ctx, ref.LatticeVMID)
 	case protocol.MsgVMConsole:
 		var req protocol.VMConsole
 		if err = json.Unmarshal(payload, &req); err == nil {
@@ -676,6 +678,47 @@ func (m *Manager) delete(ctx context.Context, id int64, progress func(string, ma
 		detail["skipped_files"] = files
 	}
 	_ = os.Remove(m.journalPath(id))
+	return detail, nil
+}
+
+// seedDetach drops the seed ISO once the runner has joined: only ISOs named
+// seed.iso inside this VM's own lattice-vm-<id> folder are detached and deleted.
+func (m *Manager) seedDetach(ctx context.Context, id int64) (map[string]any, error) {
+	vm, err := m.mustFind(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	own := fmt.Sprintf("lattice-vm-%d", id)
+	var isos []string
+	for _, p := range vm.DVDs {
+		if strings.EqualFold(filepath.Base(p), "seed.iso") && filepath.Base(filepath.Dir(p)) == own {
+			isos = append(isos, p)
+		}
+	}
+	if j, _ := m.loadJournal(id); j != nil && j.ISOPath != "" && !slices.Contains(isos, j.ISOPath) {
+		isos = append(isos, j.ISOPath)
+	}
+	detail := map[string]any{"hv_id": vm.HVID, "removed_drives": 0, "deleted_iso": false}
+	if len(isos) == 0 {
+		return detail, nil
+	}
+	var out struct {
+		Removed int `json:"removed"`
+	}
+	if err := m.run(ctx, "vm_seed_detach", scriptSeedDetach, map[string]any{"hv_id": vm.HVID, "id": id, "isos": isos}, &out); err != nil {
+		return detail, err
+	}
+	detail["removed_drives"] = out.Removed
+	for _, p := range isos {
+		if filepath.Base(filepath.Dir(p)) != own {
+			continue
+		}
+		if err := os.Remove(p); err == nil {
+			detail["deleted_iso"] = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return detail, err
+		}
+	}
 	return detail, nil
 }
 

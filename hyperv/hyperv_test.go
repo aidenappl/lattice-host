@@ -61,8 +61,23 @@ func (h *fakeHost) handler(name, script string) (string, error, bool) {
 		h.next++
 		id := fmt.Sprintf("hv-%d", h.next)
 		h.vms[id] = &managedVM{HVID: id, Name: str("name"), State: "Off", Notes: str("notes"), VCPUs: 1, StartupMB: 1024,
-			Disks: ps.List[string]{str("vhd_path")}}
+			Disks: ps.List[string]{str("vhd_path")}, DVDs: ps.List[string]{filepath.Join(filepath.Dir(str("vhd_path")), "seed.iso")}}
 		return fmt.Sprintf(`{"hv_id":%q}`, id), nil, true
+	case "vm_seed_detach":
+		v := h.vms[str("hv_id")]
+		if v == nil || !IsManaged(v.Notes, int64(p["id"].(float64))) {
+			return "", errors.New("refusing to change a VM Lattice does not manage"), true
+		}
+		isos, _ := p["isos"].([]any)
+		n := 0
+		v.DVDs = slices.DeleteFunc(v.DVDs, func(d string) bool {
+			if slices.Contains(isos, any(d)) {
+				n++
+				return true
+			}
+			return false
+		})
+		return fmt.Sprintf(`{"removed":%d}`, n), nil, true
 	case "vm_configure", "vm_set_size":
 		return `{"ok":true}`, nil, true
 	case "vm_start":
@@ -383,5 +398,45 @@ func TestNormalizeMAC(t *testing.T) {
 	}
 	if _, err := NormalizeMAC("00155D0A0B"); err == nil {
 		t.Error("short MAC accepted")
+	}
+}
+
+func TestSeedDetach(t *testing.T) {
+	r := newRig(t)
+	if last(r.run(t, protocol.MsgVMCreate, createReq(nil))).Status != protocol.JobSucceeded {
+		t.Fatal("create failed")
+	}
+	iso := filepath.Join(r.storage, "lattice-vm-12", "seed.iso")
+	other := filepath.Join(r.storage, "tools.iso")
+	_ = os.WriteFile(other, []byte("x"), 0o644)
+	for _, v := range r.host.vms {
+		v.DVDs = append(v.DVDs, other)
+	}
+	d := last(r.run(t, protocol.MsgVMSeedDetach, protocol.VMRef{JobID: "s", LatticeVMID: 12}))
+	if d.Status != protocol.JobSucceeded || d.Detail["removed_drives"] != 1 || d.Detail["deleted_iso"] != true {
+		t.Fatalf("detach = %+v", d)
+	}
+	if _, err := os.Stat(iso); !errors.Is(err, os.ErrNotExist) {
+		t.Error("seed.iso still on disk")
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Error("deleted an ISO that isn't the seed")
+	}
+	for _, v := range r.host.vms {
+		if !slices.Equal([]string(v.DVDs), []string{other}) {
+			t.Errorf("DVDs left = %v", v.DVDs)
+		}
+	}
+	// Idempotent.
+	if d := last(r.run(t, protocol.MsgVMSeedDetach, protocol.VMRef{LatticeVMID: 12})); d.Status != protocol.JobSucceeded || d.Detail["deleted_iso"] != false {
+		t.Errorf("repeat = %+v", d)
+	}
+	// Unmanaged VMs are never touched.
+	r.host.vms["y"] = &managedVM{HVID: "y", Notes: "", DVDs: ps.List[string]{iso}}
+	if d := last(r.run(t, protocol.MsgVMSeedDetach, protocol.VMRef{LatticeVMID: 99})); d.Error != protocol.ErrNotFound {
+		t.Errorf("unmanaged = %+v", d)
+	}
+	if !strings.Contains(scriptSeedDetach, "refusing to change a VM Lattice does not manage") {
+		t.Error("detach script lost its Notes check")
 	}
 }
