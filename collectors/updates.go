@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -199,11 +200,11 @@ func classify(cats []string) string {
 	return "other"
 }
 
+var reKB = regexp.MustCompile(`\bKB\d{6,8}\b`)
+
 func kbFromTitle(title, fallback string) string {
-	if i := strings.Index(title, "(KB"); i >= 0 {
-		if j := strings.IndexByte(title[i:], ')'); j > 0 {
-			return title[i+1 : i+j]
-		}
+	if m := reKB.FindString(title); m != "" {
+		return m
 	}
 	return fallback
 }

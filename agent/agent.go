@@ -45,6 +45,9 @@ type Agent struct {
 // New builds an agent.
 func New(cfg env.Config, c *collectors.Collector) *Agent {
 	host, _ := os.Hostname()
+	if cfg.WritableModules == nil {
+		cfg.WritableModules = []string{}
+	}
 	a := &Agent{Config: cfg, Collector: c, Hostname: host, Logf: log.Printf, latest: map[string]any{}, refresh: map[string]chan struct{}{}}
 	for _, k := range []string{"inventory", "health", "updates", "capacity"} {
 		a.refresh[k] = make(chan struct{}, 1)
