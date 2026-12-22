@@ -71,7 +71,10 @@ source "hyperv-iso" "ubuntu-2404" {
   iso_url               = var.iso_url
   iso_checksum          = var.iso_checksum
   http_directory        = "http"
-  boot_wait             = "5s"
+  # GRUB on the live ISO waits 30 s at its menu; on a Gen 2 VM booting from
+  # DVD it can take more than 5 s to appear, and a keystroke typed before
+  # that is lost (the installer then starts without autoinstall).
+  boot_wait             = "15s"
   boot_command = [
     "e<wait><down><down><down><end>",
     " autoinstall ds='nocloud;s=http://{{ .HTTPIP }}:{{ .HTTPPort }}/'",
@@ -80,7 +83,7 @@ source "hyperv-iso" "ubuntu-2404" {
   communicator           = "ssh"
   ssh_username           = "packer"
   ssh_password           = var.build_password
-  ssh_timeout            = "45m"
+  ssh_timeout            = "30m"
   shutdown_command       = "sudo shutdown -P now"
   output_directory       = "output/ubuntu-2404"
   skip_export            = false

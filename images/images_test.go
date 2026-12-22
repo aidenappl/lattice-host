@@ -146,3 +146,37 @@ func TestNoSecretsBakedIn(t *testing.T) {
 		}
 	}
 }
+
+// Packer's hyperv builder learns the build VM's IP only through KVP, so the
+// autoinstalled system must ship hv-kvp-daemon before Packer can SSH in
+// (provision.sh runs after that). Without it the build times out on SSH.
+func TestAutoinstallReportsIPOverKVP(t *testing.T) {
+	b, err := os.ReadFile("ubuntu-2404/http/user-data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Autoinstall struct {
+			Packages     []string `yaml:"packages"`
+			LateCommands []string `yaml:"late-commands"`
+		} `yaml:"autoinstall"`
+	}
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		t.Fatalf("http/user-data is not YAML: %v", err)
+	}
+	for _, p := range []string{"openssh-server", "hyperv-daemons"} {
+		if !slices.Contains(doc.Autoinstall.Packages, p) {
+			t.Errorf("autoinstall packages %v lack %s", doc.Autoinstall.Packages, p)
+		}
+	}
+	if !slices.ContainsFunc(doc.Autoinstall.LateCommands, func(c string) bool { return strings.Contains(c, "enable hv-kvp-daemon") }) {
+		t.Error("late-commands must enable hv-kvp-daemon")
+	}
+	hcl, err := os.ReadFile("ubuntu-2404/ubuntu-2404.pkr.hcl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := regexp.MustCompile(`boot_wait\s*=\s*"(\d+)s"`).FindSubmatch(hcl); m == nil || len(m[1]) < 2 {
+		t.Errorf("boot_wait must be at least 10s (GRUB on a Gen 2 DVD boot can take longer than 5s to appear)")
+	}
+}

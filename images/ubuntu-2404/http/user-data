@@ -16,7 +16,11 @@ autoinstall:
     username: packer
     # "packer-build-only" (SHA-512 crypt); the account is locked before capture.
     password: "$6$latticebuild$rPRB6H/1O9yOH0nG/Te4kcTXzyoM6QGgpCsulZ7jJOrMaRX5Qx8UFnkMERVYE9LnHsJrQ0o4JzoeXp0o0aQeN0"
-  packages: [openssh-server]
+  # Packer's hyperv builder finds the VM's IP through KVP, so the installed
+  # system needs hv-kvp-daemon before Packer can SSH in (provision.sh runs
+  # only after that). Enabled explicitly: on 24.04 it is not always started.
+  packages: [openssh-server, hyperv-daemons, linux-cloud-tools-virtual]
   late-commands:
     - echo 'packer ALL=(ALL) NOPASSWD:ALL' > /target/etc/sudoers.d/packer
     - chmod 0440 /target/etc/sudoers.d/packer
+    - curtin in-target --target=/target -- systemctl enable hv-kvp-daemon.service || true
