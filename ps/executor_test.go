@@ -166,3 +166,22 @@ func TestWithParamsRoundTrip(t *testing.T) {
 		t.Fatalf("%v %v", out, err)
 	}
 }
+
+func TestErrSummaryKeepsTheMessage(t *testing.T) {
+	// What powershell.exe 5.1 wrote for the v0.0.5 inventory.
+	stderr := "At line:9 char:29\r\n+ $vmhost = Try { Get-VMHost }\r\n+                             ~\r\n" +
+		"The Try statement is missing its Catch or Finally block.\r\n" +
+		"    + CategoryInfo          : ParserError: (:) [], ParseException\r\n" +
+		"    + FullyQualifiedErrorId : MissingCatchOrFinally\r\n"
+	got := ErrSummary(stderr)
+	want := "At line:9 char:29 | The Try statement is missing its Catch or Finally block."
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if got := ErrSummary("\x1b[31;1mGet-Item: \x1b[31;1mCannot find drive.\x1b[0m\n"); got != "Get-Item: Cannot find drive." {
+		t.Fatalf("ansi: %q", got)
+	}
+	if got := ErrSummary("a\nb\nc\nd\n"); got != "a | b | c" {
+		t.Fatalf("three lines: %q", got)
+	}
+}
