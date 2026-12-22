@@ -7,7 +7,14 @@
 What it owns: collecting and shipping host data, the `lattice-host` CLI (join, service, run, collect) and its release binary.
 What it does **not** own: anything Docker (`lattice-runner` runs inside the Linux VMs), the server-side protocol handling and storage (`lattice-api`, `socket/host_protocol.go`), and the install script (`lattice-api` `/install/host`).
 
-**This release is read-only.** It never changes the host: no installs, no VM changes, no reboots. Write commands (`vm_*`, `updates_install`, `licence_rearm`, `host_reboot`) are refused with `host_job_status` failed `module_not_writable`. They arrive in later phases (APL-930, APL-931) and even then only run for modules listed in `writable_modules` in `host.yaml`, which is empty by default. There is no arbitrary-command endpoint, and there never will be.
+**Read-only by default.** Out of the box it never changes the host. Write commands are refused with `host_job_status` failed `module_not_writable` unless their module is listed in `writable_modules` in `host.yaml`, which is empty by default and changed only by an operator on the host:
+
+| Module | Commands | Status |
+|--------|----------|--------|
+| `hyperv` | `vm_create`, `vm_start`, `vm_stop`, `vm_resize`, `vm_delete`, `vm_console` | built (APL-930) |
+| `windows.updates`, `windows.licence`, `windows.reboot` | `updates_install`, `licence_rearm`, `host_reboot` | refused even when listed until APL-931 ships them |
+
+There is no arbitrary-command endpoint, and there never will be.
 
 ## Stack & dependencies
 
@@ -15,6 +22,7 @@ What it does **not** own: anything Docker (`lattice-runner` runs inside the Linu
 - `github.com/gorilla/websocket`: the outbound socket
 - `golang.org/x/sys/windows`: PDH counters (syscalls into `pdh.dll`), DPAPI, the service control manager (`svc`, `svc/mgr`, `svc/eventlog`)
 - `gopkg.in/yaml.v3`: `host.yaml`
+- The seed ISO writer is our own (`seed/`): third-party Go ISO writers mangle names to ISO 9660 level 1, and cloud-init needs `user-data` / `meta-data` spelled exactly
 - Windows PowerShell 5.1 (built into Windows Server): CIM/WMI, Hyper-V cmdlets, storage cmdlets, `w32tm`, `vssadmin`, the Windows Update Agent COM API
 - No internal SDKs: lattice-host must run on a fresh host with nothing else installed
 
@@ -25,7 +33,10 @@ main.go            CLI: join, service install|uninstall|start|stop, run, collect
 env/               host.yaml (api_url, writable_modules, intervals), the agent dir, Version (set by -ldflags)
 protocol/          the wire contract, mirroring lattice-api socket/host_protocol.go field for field
 client/            join (POST /api/hosts/join) and the WebSocket with jittered reconnect
-agent/             collection schedule, payload replay on reconnect, command handling (refresh / refuse)
+agent/             collection schedule, payload replay on reconnect, command handling (refresh / write / refuse)
+hyperv/            the hyperv module: vm_* commands, step journal, rollback; PowerShell in scripts.go
+console/           COM1 capture per managed VM (named pipe → rolling buffer), secret redaction
+seed/              NoCloud seed ISO writer (ISO 9660 + Joliet, label CIDATA), pure Go
 collectors/        capacity, metrics, inventory, health, updates; PowerShell scripts in scripts.go
   testdata/        PowerShell 5.1 output fixtures the tests replay
 ps/                Executor interface, the real PowerShell executor, Fake, List[T] for PS's array quirk
@@ -63,6 +74,7 @@ The installer at `lattice-api` `/install/host` does the download, checksum, join
 - PowerShell 5.1 turns a one-element array into a bare object: decode every list with `ps.List[T]`.
 - Scripts return **raw evidence**; Go decides statuses (health thresholds, licence parsing, classification) so the rules are unit-tested.
 - A section a script can't read becomes `{error}` and the check reports `unknown`, never `ok`.
+- Parameters reach PowerShell only through `ps.WithParams` (base64 JSON decoded into `$p`). Never format an API-supplied value into script text.
 - Windows-only code sits in `*_windows.go` with an `*_other.go` stub, so `go test ./...` runs on the Mac and CI.
 - Protocol changes: change `protocol/` and lattice-api `socket/host_protocol.go` together, and tell the other side first.
 
@@ -107,16 +119,24 @@ One PowerShell collector runs at a time (`agent.psMu`). Budget: under 1 % CPU an
 
 **Commands from the API.** `host_refresh {what: inventory|health|updates|capacity}` queues an immediate collection. Everything in `protocol.CommandModule` answers `host_job_status` failed `module_not_writable` (with `detail.module`); unknown types answer `unknown_command`. `connected` is ignored.
 
-**Files on the host** (`C:\ProgramData\Lattice`, `LATTICE_HOST_DIR` overrides): `host.yaml`, `host-token.bin`, `state.json`, `logs\lattice-host.log` (rolled at 10 MB), `images\<name>\manifest.json` (phase 2).
+**Hyper-V write commands (`hyperv/`, module `hyperv`).** Payloads are in `protocol/protocol.go` (mirrored by lattice-api). Every command reports `host_job_status` with the API's `job_id`: `running` per step, then `succeeded` (detail carries the result) or `failed` (`error` is a code: `module_not_writable`, `bad_request`, `vm_not_found`, `image_not_found`, `step_failed`, `vm_busy`; `detail.message` the redacted cause). One command per Lattice VM at a time (`vm_busy`).
+
+- **Managed VMs only.** A VM is Lattice's when its Notes contain `lattice-vm:<id>` (whole word). Go resolves the Hyper-V id from that marker before any change, two VMs with one marker is an error, and the remove script checks the Notes again. Unmanaged VMs are never stopped, changed or deleted.
+- **`vm_create`**, idempotent on `lattice_vm_id`, journalled in `jobs\vm-<id>.json` (paths, Hyper-V id, completed steps, the seed's SHA-256 but never the seed: it holds a join token). Steps: `clone_image` (full copy of `images\<image>\…vhdx` to `<storage>\lattice-vm-<id>\disk0.vhdx`; no differencing disks) → `resize_disk` (`Resize-VHD` to `disk_gb`) → `seed_iso` (`seed.iso`, rewritten on every retry so a fresh join token takes effect) → `new_vm` (Gen 2, Notes set in the same run) → `configure` (vCPUs, static memory = `ram_mb`, Secure Boot template MicrosoftUEFICertificateAuthority, static MAC, optional VLAN, seed DVD, COM1 → `\\.\pipe\lattice-vm-<id>`, automatic start with delay, stop action ShutDown) → `start`. A repeat resumes after the last completed step; a finished VM answers at once (one found without a journal is adopted). On failure the VM is kept (`keep_on_failure`, default true) so the API can offer Retry/Destroy; with `keep_on_failure: false` the completed steps are rolled back (VM removed, its files deleted, journal dropped).
+- **`vm_start`**; **`vm_stop`**: guest shutdown, power-off after `timeout_s` (default 120) or at once with `force`; **`vm_resize`**: disk grows online (never shrinks); a CPU/RAM change stops the VM, applies, and starts it again if it was running, even when the change failed.
+- **`vm_delete`**: power off, `Remove-VM`, then delete files only inside its own `lattice-vm-<id>` folder (disk, seed ISO); anything attached from elsewhere is left and listed in `detail.skipped_files`. Deleting a VM that is already gone succeeds.
+- **`vm_console`**: the last `lines` (default 200, max 2000) of COM1 from a 256 KB rolling buffer per VM, ANSI stripped, credentials redacted (`token=…`, `--token …`, `password: …`, prefixed keys like `ljt_…`, JWTs, bearer tokens). Capture starts with `vm_create`/`vm_start` and follows the managed VMs in each capacity snapshot.
+
+**Files on the host** (`C:\ProgramData\Lattice`, `LATTICE_HOST_DIR` overrides): `host.yaml`, `host-token.bin`, `state.json`, `logs\lattice-host.log` (rolled at 10 MB), `images\<name>\manifest.json` (phase 2), `jobs\vm-<id>.json` (create journals).
 
 ### Service account and rights
 
 `service install` registers **LatticeHost** (automatic, delayed start, restarts on failure), running `lattice-host.exe run`. By default it runs as the virtual account `NT SERVICE\LatticeHost`; pass `--account` (and `--password`, unless it's a gMSA) to use a dedicated local account. Either way grant only:
 
-- **Hyper-V Administrators**: `Get-VM`, `Get-VHD`, `Get-VMSwitch`, `Get-VMHost`, checkpoints, integration services
+- **Hyper-V Administrators**: `Get-VM` (and, with `hyperv` writable, creating and changing VMs), `Get-VHD`, `Get-VMSwitch`, `Get-VMHost`, checkpoints, integration services
 - **Performance Monitor Users**: PDH counters, including the Hyper-V ones
 - **Event Log Readers**: the WHEA, Kernel-Power and disk events
-- Read access to `C:\ProgramData\Lattice` and write access to its `logs`, `state.json` and `images` (the installer sets the ACL: SYSTEM and Administrators full, the service account modify)
+- Read access to `C:\ProgramData\Lattice` and write access to its `logs`, `jobs`, `state.json` and `images`; with `hyperv` writable, modify on the VM storage path (the host's VirtualHardDiskPath or the `storage_path` the API sends) (the installer sets the ACL: SYSTEM and Administrators full, the service account modify)
 
 Not granted, so these report `unknown` or a fallback when run by the service: `vssadmin` (Administrators only) → `vss.writers` unknown; `Get-BitLockerVolume` → `bitlocker: unknown`; `Get-StorageReliabilityCounter` may need Administrators on some drivers → `disk.reliability` unknown. Run `collect --once --json` as an administrator to see everything. Never run the service as LocalSystem or as a domain admin.
 
@@ -136,9 +156,12 @@ Not granted, so these report `unknown` or a fallback when run by the service: `v
 
 ## Rules & guardrails
 
-- **Read-only by default.** Nothing in this release may change the host. New write features must check `Config.Writable(module)` and refuse with `module_not_writable` otherwise. `writable_modules` is changed only by an operator on the host, never remotely.
+- **Read-only by default.** Nothing may change the host unless its module is in `writable_modules`; the agent refuses with `module_not_writable` otherwise. `writable_modules` is changed only by an operator on the host, never remotely.
+- The `hyperv` module touches only VMs marked `lattice-vm:<id>` and deletes files only inside that VM's own folder. Keep both checks (Go and the PowerShell) when changing it.
+- Never persist or log a seed's contents: user-data carries a join token.
 - **No arbitrary command endpoint.** Never add a message type that runs a script or command supplied by the API.
 - Never download or install updates in the read path: the updates collector only searches.
+- Plain `http://` api_url is refused unless the host is localhost/127.0.0.1/::1: join and host tokens never cross the network unencrypted.
 - Never log the host token or join token. Never print `host-token.bin`.
 - Keep `protocol/` identical to lattice-api's `socket/host_protocol.go`; coordinate before changing either.
 - Keep the release asset names; `/install/host` depends on them.

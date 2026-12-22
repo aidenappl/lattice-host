@@ -446,3 +446,98 @@ type JobStatus struct {
 type Refresh struct {
 	What string `json:"what"`
 }
+
+// --- Hyper-V write commands (APL-930). The host runs them only when
+// "hyperv" is in writable_modules, and only on VMs whose Notes carry
+// "lattice-vm:<lattice_vm_id>". Every command reports host_job_status
+// (running per step, then succeeded or failed) with job_id echoed.
+
+// VMCreate is vm_create. Idempotent on LatticeVMID: a repeat resumes the
+// step journal, or succeeds at once if the VM is already built.
+type VMCreate struct {
+	JobID       string `json:"job_id"`
+	LatticeVMID int64  `json:"lattice_vm_id"`
+	// Name is the Hyper-V VM name (default "lattice-vm-<id>").
+	Name    string `json:"name"`
+	VCPUs   int    `json:"vcpus"`
+	RAMMB   int64  `json:"ram_mb"`
+	DiskGB  int64  `json:"disk_gb"`
+	Image   string `json:"image"`
+	VSwitch string `json:"vswitch"`
+	// MAC is the static MAC, 12 hex digits with or without separators.
+	MAC    string `json:"mac"`
+	VLANID *int   `json:"vlan_id,omitempty"`
+	// StoragePath is where the VM's folder goes (default: the host's
+	// VirtualHardDiskPath).
+	StoragePath string `json:"storage_path,omitempty"`
+	// Seed is the NoCloud data: user-data (with the single-use join
+	// command), meta-data and optional network-config.
+	Seed VMSeed `json:"seed"`
+	// KeepOnFailure leaves a half-built VM for debugging (default true);
+	// false rolls back every completed step.
+	KeepOnFailure *bool `json:"keep_on_failure,omitempty"`
+	// StartDelayS is the automatic start delay after a host boot.
+	StartDelayS int `json:"start_delay_s,omitempty"`
+}
+
+type VMSeed struct {
+	UserData      string `json:"user_data"`
+	MetaData      string `json:"meta_data"`
+	NetworkConfig string `json:"network_config,omitempty"`
+}
+
+// VMRef is vm_start and vm_delete.
+type VMRef struct {
+	JobID       string `json:"job_id"`
+	LatticeVMID int64  `json:"lattice_vm_id"`
+}
+
+// VMStop is vm_stop: a guest shutdown, then a hard power-off after
+// TimeoutS (default 120); Force skips straight to power-off.
+type VMStop struct {
+	JobID       string `json:"job_id"`
+	LatticeVMID int64  `json:"lattice_vm_id"`
+	TimeoutS    int    `json:"timeout_s,omitempty"`
+	Force       bool   `json:"force,omitempty"`
+}
+
+// VMResize is vm_resize. CPU or RAM changes stop the VM (gracefully),
+// apply, and start it again if it was running; a larger disk grows online.
+// Disks never shrink.
+type VMResize struct {
+	JobID       string `json:"job_id"`
+	LatticeVMID int64  `json:"lattice_vm_id"`
+	VCPUs       *int   `json:"vcpus,omitempty"`
+	RAMMB       *int64 `json:"ram_mb,omitempty"`
+	DiskGB      *int64 `json:"disk_gb,omitempty"`
+	TimeoutS    int    `json:"timeout_s,omitempty"`
+}
+
+// VMConsole is vm_console: the tail of COM1. The answer is a succeeded
+// host_job_status with detail {lines: [...], truncated}.
+type VMConsole struct {
+	JobID       string `json:"job_id"`
+	LatticeVMID int64  `json:"lattice_vm_id"`
+	Lines       int    `json:"lines,omitempty"`
+}
+
+// vm_create step names, in order, as reported in host_job_status.step.
+const (
+	StepCloneImage = "clone_image"
+	StepResizeDisk = "resize_disk"
+	StepSeedISO    = "seed_iso"
+	StepNewVM      = "new_vm"
+	StepConfigure  = "configure"
+	StepStart      = "start"
+	StepRollback   = "rollback"
+)
+
+// Errors in host_job_status.error besides module_not_writable.
+const (
+	ErrBadRequest = "bad_request"
+	ErrNotManaged = "vm_not_managed"
+	ErrNotFound   = "vm_not_found"
+	ErrNoImage    = "image_not_found"
+	ErrStepFailed = "step_failed"
+	ErrBusy       = "vm_busy"
+)

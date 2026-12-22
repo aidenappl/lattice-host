@@ -84,3 +84,33 @@ func TestAttachRegistersThenReplays(t *testing.T) {
 		t.Error("metrics not sent on a live connection")
 	}
 }
+
+// A writer runs only when its module is writable; its reports carry the
+// command's ids.
+func TestWritersRunOnlyWhenWritable(t *testing.T) {
+	for _, writable := range []bool{false, true} {
+		var mods []string
+		if writable {
+			mods = []string{"hyperv"}
+		}
+		a := newAgent(mods...)
+		ran := make(chan struct{}, 1)
+		a.Writers = map[string]Writer{protocol.MsgVMStart: func(_ context.Context, kind string, _ json.RawMessage, report func(protocol.JobStatus)) {
+			report(protocol.JobStatus{Kind: kind, Status: protocol.JobSucceeded})
+			ran <- struct{}{}
+		}}
+		s := &sink{}
+		a.handle(s, protocol.Incoming{Type: protocol.MsgVMStart, CommandID: "c9", Payload: json.RawMessage(`{"job_id":"j1"}`)})
+		if !writable {
+			if len(s.sent) != 1 || s.sent[0].Payload.(protocol.JobStatus).Error != protocol.ErrModuleNotWritable {
+				t.Fatalf("not writable: %+v", s.sent)
+			}
+			continue
+		}
+		<-ran
+		st := s.sent[0].Payload.(protocol.JobStatus)
+		if s.sent[0].CommandID != "c9" || st.JobID != "j1" || st.Status != protocol.JobSucceeded {
+			t.Fatalf("writable: %+v %+v", s.sent[0], st)
+		}
+	}
+}
