@@ -541,3 +541,51 @@ const (
 	ErrStepFailed = "step_failed"
 	ErrBusy       = "vm_busy"
 )
+
+// --- Windows maintenance commands (APL-931). The API plans, drains and
+// shuts VMs down; the host only does the one local step asked of it and
+// reports host_job_status with job_id echoed.
+
+// UpdatesInstall is updates_install: download and install pending Windows
+// updates through the Windows Update Agent. It never reboots; detail
+// reports reboot_required and the API sends host_reboot.
+type UpdatesInstall struct {
+	JobID string `json:"job_id"`
+	// IDs are update ids from host_updates.pending; empty installs every
+	// pending software update that needs no user input.
+	IDs []string `json:"ids,omitempty"`
+}
+
+// LicenceRearm is licence_rearm: rearm an evaluation licence. Refused
+// unless the edition is an evaluation with rearms left. Takes effect after
+// host_reboot.
+type LicenceRearm struct {
+	JobID string `json:"job_id"`
+}
+
+// HostReboot is host_reboot. Refused while a Lattice-managed VM is running
+// unless AllowRunningVMs. The job reports succeeded once the restart is
+// scheduled; the agent reconnecting after boot is the verification.
+type HostReboot struct {
+	JobID           string `json:"job_id"`
+	Reason          string `json:"reason"`
+	DelayS          int    `json:"delay_s,omitempty"`
+	AllowRunningVMs bool   `json:"allow_running_vms,omitempty"`
+}
+
+// Maintenance steps (host_job_status.step).
+const (
+	StepSearch   = "search"
+	StepDownload = "download"
+	StepInstall  = "install"
+	StepRearm    = "rearm"
+	StepSchedule = "schedule_reboot"
+)
+
+// Maintenance errors.
+const (
+	ErrNotEval     = "licence_not_eval"
+	ErrNoRearms    = "no_rearms_left"
+	ErrVMsRunning  = "vms_running"
+	ErrNoneToApply = "nothing_to_install"
+)

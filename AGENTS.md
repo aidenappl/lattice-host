@@ -12,7 +12,9 @@ What it does **not** own: anything Docker (`lattice-runner` runs inside the Linu
 | Module | Commands | Status |
 |--------|----------|--------|
 | `hyperv` | `vm_create`, `vm_start`, `vm_stop`, `vm_resize`, `vm_delete`, `vm_console` | built (APL-930) |
-| `windows.updates`, `windows.licence`, `windows.reboot` | `updates_install`, `licence_rearm`, `host_reboot` | refused even when listed until APL-931 ships them |
+| `windows.updates` | `updates_install` | built (APL-931) |
+| `windows.licence` | `licence_rearm` | built (APL-931) |
+| `windows.reboot` | `host_reboot` | built (APL-931) |
 
 There is no arbitrary-command endpoint, and there never will be.
 
@@ -34,6 +36,7 @@ env/               host.yaml (api_url, writable_modules, intervals), the agent d
 protocol/          the wire contract, mirroring lattice-api socket/host_protocol.go field for field
 client/            join (POST /api/hosts/join) and the WebSocket with jittered reconnect
 agent/             collection schedule, payload replay on reconnect, command handling (refresh / write / refuse)
+winops/            windows.updates / windows.licence / windows.reboot: updates_install, licence_rearm, host_reboot
 hyperv/            the hyperv module: vm_* commands, step journal, rollback; PowerShell in scripts.go
 console/           COM1 capture per managed VM (named pipe → rolling buffer), secret redaction
 seed/              NoCloud seed ISO writer (ISO 9660 + Joliet, label CIDATA), pure Go
@@ -126,6 +129,12 @@ One PowerShell collector runs at a time (`agent.psMu`). Budget: under 1 % CPU an
 - **`vm_start`**; **`vm_stop`**: guest shutdown, power-off after `timeout_s` (default 120) or at once with `force`; **`vm_resize`**: disk grows online (never shrinks); a CPU/RAM change stops the VM, applies, and starts it again if it was running, even when the change failed.
 - **`vm_delete`**: power off, `Remove-VM`, then delete files only inside its own `lattice-vm-<id>` folder (disk, seed ISO); anything attached from elsewhere is left and listed in `detail.skipped_files`. Deleting a VM that is already gone succeeds.
 - **`vm_console`**: the last `lines` (default 200, max 2000) of COM1 from a 256 KB rolling buffer per VM, ANSI stripped, credentials redacted (`token=…`, `--token …`, `password: …`, prefixed keys like `ljt_…`, JWTs, bearer tokens). Capture starts with `vm_create`/`vm_start` and follows the managed VMs in each capacity snapshot.
+
+**Windows maintenance (`winops/`, APL-931).** The API plans, drains workers and shuts VMs down; the host does only the single local step it is sent, one maintenance command at a time (`vm_busy` otherwise). Each needs its own module in `writable_modules`.
+
+- **`updates_install`** (`windows.updates`) `{job_id, ids?}`: steps `search` → `install` through the Windows Update Agent COM API. Installs exactly the given update ids (from `host_updates.pending`), or every pending software update when `ids` is empty; updates that need user input are skipped (`detail.skipped_interactive`), unknown ids listed in `detail.not_pending`. **Never reboots**: `detail.reboot_required` tells the API to send `host_reboot`. Detail `installed[]`/`failed[]` with `{id, title, result, hresult}`; any failure fails the job. `nothing_to_install` when nothing matches. PowerShell timeout 3 h.
+- **`licence_rearm`** (`windows.licence`) `{job_id}`: refused with `licence_not_eval` unless the licence name/description says evaluation, `no_rearms_left` at zero; then `SoftwareLicensingService.ReArmWindows` (step `rearm`). Takes effect after a reboot; verify the new expiry in the next `host_updates.licence`.
+- **`host_reboot`** (`windows.reboot`) `{job_id, reason, delay_s? (default 30, max 600), allow_running_vms?}`: refused with `vms_running` (detail lists them) while any `lattice-vm:` VM is not Off, unless `allow_running_vms`. Schedules `shutdown.exe /r /d p:2:17` with the comment `Lattice: <reason>` (System event log) and reports succeeded once scheduled; the agent reconnecting after boot is the verification.
 
 **Files on the host** (`C:\ProgramData\Lattice`, `LATTICE_HOST_DIR` overrides): `host.yaml`, `host-token.bin`, `state.json`, `logs\lattice-host.log` (rolled at 10 MB), `images\<name>\manifest.json` (phase 2), `jobs\vm-<id>.json` (create journals).
 

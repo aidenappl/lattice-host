@@ -32,6 +32,7 @@ import (
 	"github.com/aidenappl/lattice-host/ps"
 	"github.com/aidenappl/lattice-host/secret"
 	"github.com/aidenappl/lattice-host/service"
+	"github.com/aidenappl/lattice-host/winops"
 )
 
 const usage = `lattice-host %s
@@ -177,11 +178,18 @@ func runAgent(ctx context.Context) error {
 	coll := collectors.New(ps.PowerShell{}, sampler, env.Dir())
 	log.Printf("lattice-host %s starting: api %s, writable modules %v", env.Version, cfg.APIURL, cfg.WritableModules)
 	a := agent.New(cfg, coll)
+	a.Writers = map[string]agent.Writer{}
+	// Windows maintenance (APL-931): each command only with its own module.
+	wo := winops.New(ps.PowerShell{Timeout: 3 * time.Hour})
+	for _, cmd := range winops.Commands {
+		if cfg.Writable(protocol.CommandModule[cmd]) {
+			a.Writers[cmd] = wo.Handle
+		}
+	}
 	if cfg.Writable(protocol.ModuleHyperV) {
 		// Only now does anything here change the host (APL-930).
 		con := console.New(ctx, nil)
 		hv := hyperv.New(ps.PowerShell{Timeout: 30 * time.Minute}, env.Dir(), con)
-		a.Writers = map[string]agent.Writer{}
 		for _, cmd := range hyperv.Commands {
 			a.Writers[cmd] = hv.Handle
 		}
