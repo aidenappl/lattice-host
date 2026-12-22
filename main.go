@@ -1,0 +1,275 @@
+// lattice-host is the Lattice agent for Windows Server / Hyper-V parent hosts
+// (APL-921). It reports inventory, metrics, health, Windows Update state and
+// Hyper-V capacity to lattice-api over an outbound WebSocket, and refuses
+// every write command unless host.yaml allows that module.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/aidenappl/lattice-host/agent"
+	"github.com/aidenappl/lattice-host/client"
+	"github.com/aidenappl/lattice-host/collectors"
+	"github.com/aidenappl/lattice-host/env"
+	"github.com/aidenappl/lattice-host/pdh"
+	"github.com/aidenappl/lattice-host/protocol"
+	"github.com/aidenappl/lattice-host/ps"
+	"github.com/aidenappl/lattice-host/secret"
+	"github.com/aidenappl/lattice-host/service"
+)
+
+const usage = `lattice-host %s
+
+Usage:
+  lattice-host join --api <url> --token <join token>   enrol this host (once, as an administrator)
+  lattice-host service install [--account A --password P] [--no-start]
+  lattice-host service uninstall|start|stop
+  lattice-host run                                     run in the foreground (the service runs this)
+  lattice-host collect --once --json [--only k,k]      run every collector once and print JSON
+  lattice-host version
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintf(os.Stderr, usage, env.Version)
+		os.Exit(2)
+	}
+	var err error
+	switch os.Args[1] {
+	case "join":
+		err = cmdJoin(os.Args[2:])
+	case "service":
+		err = cmdService(os.Args[2:])
+	case "run":
+		err = cmdRun()
+	case "collect":
+		err = cmdCollect(os.Args[2:])
+	case "version", "--version", "-v":
+		fmt.Println(env.Version)
+	case "help", "--help", "-h":
+		fmt.Printf(usage, env.Version)
+	default:
+		fmt.Fprintf(os.Stderr, usage, env.Version)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "lattice-host:", err)
+		os.Exit(1)
+	}
+}
+
+func cmdJoin(args []string) error {
+	fl := flag.NewFlagSet("join", flag.ExitOnError)
+	api := fl.String("api", "", "lattice-api base URL, e.g. https://lattice-api.appleby.cloud")
+	token := fl.String("token", "", "single-use join token from Lattice > Servers")
+	_ = fl.Parse(args)
+	if *api == "" || *token == "" {
+		return errors.New("join needs --api and --token")
+	}
+	if _, err := client.SocketURL(*api); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	host, _ := os.Hostname()
+	coll := collectors.New(ps.PowerShell{}, nil, env.Dir())
+	osVersion := runtime.GOOS
+	if inv, err := coll.Inventory(ctx); err == nil {
+		osVersion = strings.TrimSpace(inv.OS.Edition + " " + inv.OS.Version + " " + inv.OS.Build)
+	}
+	res, err := client.Join(ctx, *api, protocol.JoinRequest{
+		JoinToken: *token, Hostname: host, OSFamily: "windows", OSVersion: osVersion,
+		Hypervisor: "hyperv", AgentVersion: env.Version,
+	})
+	if err != nil {
+		return err
+	}
+	if err := secret.Save(env.Dir(), res.HostToken); err != nil {
+		return fmt.Errorf("store host token: %w", err)
+	}
+	cfg, err := env.Load(env.ConfigPath())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	cfg.APIURL, cfg.ServerID = strings.TrimRight(*api, "/"), res.ServerID
+	if err := env.Save(env.ConfigPath(), cfg); err != nil {
+		return err
+	}
+	fmt.Printf("Joined as server %d. Config: %s\nNext: lattice-host service install\n", res.ServerID, env.ConfigPath())
+	return nil
+}
+
+func cmdService(args []string) error {
+	if len(args) == 0 {
+		return errors.New("service needs install, uninstall, start or stop")
+	}
+	switch args[0] {
+	case "install":
+		fl := flag.NewFlagSet("service install", flag.ExitOnError)
+		account := fl.String("account", "", `service account (default NT SERVICE\LatticeHost)`)
+		password := fl.String("password", "", "service account password (not needed for virtual or managed accounts)")
+		noStart := fl.Bool("no-start", false, "install without starting")
+		_ = fl.Parse(args[1:])
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if err := service.Install(exe, service.InstallOptions{Account: *account, Password: *password, NoStart: *noStart}); err != nil {
+			return err
+		}
+		fmt.Println("Installed", service.Name)
+		return nil
+	case "uninstall":
+		return service.Uninstall()
+	case "start":
+		return service.Start()
+	case "stop":
+		return service.Stop()
+	}
+	return fmt.Errorf("unknown service command %q", args[0])
+}
+
+func cmdRun() error {
+	if service.IsService() {
+		setupFileLog()
+		return service.Run(runAgent)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runAgent(ctx)
+}
+
+func runAgent(ctx context.Context) error {
+	cfg, err := env.Load(env.ConfigPath())
+	if err != nil {
+		return fmt.Errorf("config: %w (run lattice-host join first)", err)
+	}
+	if cfg.APIURL == "" {
+		return errors.New("host.yaml has no api_url: run lattice-host join first")
+	}
+	token, err := secret.Load(env.Dir())
+	if err != nil {
+		return fmt.Errorf("host token: %w (run lattice-host join first)", err)
+	}
+	sampler, err := pdh.Open(collectors.CounterPaths)
+	if err != nil {
+		log.Printf("pdh: %v (metrics limited)", err)
+		sampler = nil
+	} else {
+		defer sampler.Close()
+	}
+	coll := collectors.New(ps.PowerShell{}, sampler, env.Dir())
+	log.Printf("lattice-host %s starting: api %s, writable modules %v", env.Version, cfg.APIURL, cfg.WritableModules)
+	return agent.New(cfg, coll).Run(ctx, token)
+}
+
+// setupFileLog sends the service's log to ProgramData\Lattice\logs,
+// starting a fresh file when the old one passes 10 MB.
+func setupFileLog() {
+	dir := filepath.Join(env.Dir(), "logs")
+	if os.MkdirAll(dir, 0o750) != nil {
+		return
+	}
+	path := filepath.Join(dir, "lattice-host.log")
+	if st, err := os.Stat(path); err == nil && st.Size() > 10<<20 {
+		_ = os.Rename(path, path+".1")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
+	if err == nil {
+		log.SetOutput(f)
+	}
+}
+
+func cmdCollect(args []string) error {
+	fl := flag.NewFlagSet("collect", flag.ExitOnError)
+	_ = fl.Bool("once", true, "collect once (the only mode)")
+	_ = fl.Bool("json", true, "print JSON (the only format)")
+	only := fl.String("only", "", "comma-separated subset: registration,inventory,capacity,metrics,health,updates")
+	_ = fl.Parse(args)
+	want := map[string]bool{}
+	for _, k := range strings.Split(*only, ",") {
+		if k = strings.TrimSpace(k); k != "" {
+			want[k] = true
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	cfg, _ := env.Load(env.ConfigPath())
+	return collectOnce(ctx, cfg, want, os.Stdout)
+}
+
+// collectOnce runs each collector and prints {kind: payload | {error}}.
+// Metrics take two PDH samples a second apart so rate counters have values.
+func collectOnce(ctx context.Context, cfg env.Config, want map[string]bool, w io.Writer) error {
+	on := func(k string) bool { return len(want) == 0 || want[k] }
+	sampler, err := pdh.Open(collectors.CounterPaths)
+	if err != nil {
+		sampler = nil
+	} else {
+		defer sampler.Close()
+	}
+	coll := collectors.New(ps.PowerShell{Timeout: 10 * time.Minute}, sampler, env.Dir())
+	out := map[string]any{"agent_version": env.Version, "collected_at": time.Now().UTC()}
+	errOf := func(err error) any { return map[string]string{"error": err.Error()} }
+	host, _ := os.Hostname()
+
+	// Capacity first: metrics and the overprovisioning check reuse it.
+	if c, err := coll.Capacity(ctx); err != nil {
+		out["capacity"] = errOf(err)
+	} else if on("capacity") {
+		out["capacity"] = c
+	}
+	if on("inventory") || on("registration") {
+		inv, err := coll.Inventory(ctx)
+		if err != nil {
+			out["inventory"] = errOf(err)
+		} else {
+			if on("inventory") {
+				out["inventory"] = inv
+			}
+			if on("registration") {
+				out["registration"] = collectors.Registration(inv, host, env.Version, cfg.WritableModules)
+			}
+		}
+	}
+	if on("metrics") {
+		if sampler == nil {
+			out["metrics_warning"] = "PDH unavailable: metrics show capacity-derived fields only"
+		} else {
+			_ = coll.Metrics(ctx)
+			time.Sleep(time.Second)
+		}
+		out["metrics"] = coll.Metrics(ctx)
+	}
+	if on("health") {
+		if h, err := coll.Health(ctx); err != nil {
+			out["health"] = errOf(err)
+		} else {
+			out["health"] = h
+		}
+	}
+	if on("updates") {
+		if u, err := coll.Updates(ctx); err != nil {
+			out["updates"] = errOf(err)
+		} else {
+			out["updates"] = u
+		}
+	}
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(out)
+}

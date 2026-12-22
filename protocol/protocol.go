@@ -59,9 +59,9 @@ var CommandModule = map[string]string{
 
 // Job statuses and the refusal error.
 const (
-	JobRunning          = "running"
-	JobSucceeded        = "succeeded"
-	JobFailed           = "failed"
+	JobRunning           = "running"
+	JobSucceeded         = "succeeded"
+	JobFailed            = "failed"
 	ErrModuleNotWritable = "module_not_writable"
 	ErrUnknownCommand    = "unknown_command"
 )
@@ -110,8 +110,8 @@ type JoinRequest struct {
 
 // JoinResponse is its answer (inside the responder's data).
 type JoinResponse struct {
-	ServerID  int64       `json:"server_id"`
-	HostToken string      `json:"host_token"`
+	ServerID  int64  `json:"server_id"`
+	HostToken string `json:"host_token"`
 }
 
 // Registration is host_registration.
@@ -130,15 +130,15 @@ type Registration struct {
 
 // Metrics is host_metrics.
 type Metrics struct {
-	TS       time.Time       `json:"ts"`
-	CPU      CPUMetrics      `json:"cpu"`
-	Memory   MemoryMetrics   `json:"memory"`
-	Disks    []DiskMetrics   `json:"disks"`
-	Volumes  []VolumeSpace   `json:"volumes"`
-	NICs     []NICMetrics    `json:"nics"`
+	TS        time.Time        `json:"ts"`
+	CPU       CPUMetrics       `json:"cpu"`
+	Memory    MemoryMetrics    `json:"memory"`
+	Disks     []DiskMetrics    `json:"disks"`
+	Volumes   []VolumeSpace    `json:"volumes"`
+	NICs      []NICMetrics     `json:"nics"`
 	VSwitches []VSwitchTraffic `json:"vswitches"`
-	VMs      []VMMetrics     `json:"vms"`
-	Agent    AgentMetrics    `json:"agent"`
+	VMs       []VMMetrics      `json:"vms"`
+	Agent     AgentMetrics     `json:"agent"`
 }
 
 type CPUMetrics struct {
@@ -226,15 +226,15 @@ type AgentMetrics struct {
 
 // Inventory is host_inventory.
 type Inventory struct {
-	System    SystemInfo       `json:"system"`
-	CPU       CPUInfo          `json:"cpu"`
-	Memory    MemoryInfo       `json:"memory"`
-	Disks     []DiskInfo       `json:"disks"`
-	Volumes   []VolumeInfo     `json:"volumes"`
-	NICs      []NICInfo        `json:"nics"`
-	VSwitches []VSwitchInfo    `json:"vswitches"`
-	OS        OSInfo           `json:"os"`
-	HyperV    HyperVInfo       `json:"hyperv"`
+	System    SystemInfo    `json:"system"`
+	CPU       CPUInfo       `json:"cpu"`
+	Memory    MemoryInfo    `json:"memory"`
+	Disks     []DiskInfo    `json:"disks"`
+	Volumes   []VolumeInfo  `json:"volumes"`
+	NICs      []NICInfo     `json:"nics"`
+	VSwitches []VSwitchInfo `json:"vswitches"`
+	OS        OSInfo        `json:"os"`
+	HyperV    HyperVInfo    `json:"hyperv"`
 }
 
 type SystemInfo struct {
@@ -340,18 +340,18 @@ type HealthCheck struct {
 
 // Health check keys.
 const (
-	CheckDiskHealth        = "disk.health"
-	CheckDiskReliability   = "disk.reliability"
-	CheckHardwareWHEA      = "hardware.whea"
+	CheckDiskHealth         = "disk.health"
+	CheckDiskReliability    = "disk.reliability"
+	CheckHardwareWHEA       = "hardware.whea"
 	CheckUnexpectedShutdown = "os.unexpected_shutdown"
-	CheckNTFSEvents        = "disk.ntfs_events"
-	CheckVSSWriters        = "vss.writers"
-	CheckTimeDrift         = "time.drift"
-	CheckHyperVServices    = "hyperv.services"
-	CheckVMIntegration     = "vm.integration"
-	CheckCheckpointsAge    = "checkpoints.age"
-	CheckOverprovisioning  = "storage.overprovisioning"
-	CheckCertsExpiring     = "certs.expiring"
+	CheckNTFSEvents         = "disk.ntfs_events"
+	CheckVSSWriters         = "vss.writers"
+	CheckTimeDrift          = "time.drift"
+	CheckHyperVServices     = "hyperv.services"
+	CheckVMIntegration      = "vm.integration"
+	CheckCheckpointsAge     = "checkpoints.age"
+	CheckOverprovisioning   = "storage.overprovisioning"
+	CheckCertsExpiring      = "certs.expiring"
 )
 
 // Updates is host_updates.
@@ -403,12 +403,12 @@ type Defender struct {
 
 // Capacity is host_capacity.
 type Capacity struct {
-	LogicalProcessors int            `json:"logical_processors"`
-	MemoryTotalMB     int64          `json:"memory_total_mb"`
-	VMs               []CapacityVM   `json:"vms"`
-	Storage           []VolumeSpace  `json:"storage"`
-	VSwitches         []VSwitchInfo  `json:"vswitches"`
-	Images            []Image        `json:"images"`
+	LogicalProcessors int           `json:"logical_processors"`
+	MemoryTotalMB     int64         `json:"memory_total_mb"`
+	VMs               []CapacityVM  `json:"vms"`
+	Storage           []VolumeSpace `json:"storage"`
+	VSwitches         []VSwitchInfo `json:"vswitches"`
+	Images            []Image       `json:"images"`
 }
 
 type CapacityVM struct {
@@ -423,12 +423,12 @@ type CapacityVM struct {
 }
 
 type Image struct {
-	Name      string    `json:"name"`
-	OS        string    `json:"os"`
-	Version   string    `json:"version"`
-	Path      string    `json:"path"`
-	SHA256    string    `json:"sha256"`
-	SizeBytes int64     `json:"size_bytes"`
+	Name      string     `json:"name"`
+	OS        string     `json:"os"`
+	Version   string     `json:"version"`
+	Path      string     `json:"path"`
+	SHA256    string     `json:"sha256"`
+	SizeBytes int64      `json:"size_bytes"`
 	BuiltAt   *time.Time `json:"built_at"`
 }
 

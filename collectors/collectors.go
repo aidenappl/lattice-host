@@ -43,11 +43,11 @@ func (c *Collector) now() time.Time { return c.Now().UTC() }
 // --- capacity ---
 
 type capacityRaw struct {
-	LogicalProcessors int                `json:"logical_processors"`
-	MemoryTotalBytes  int64              `json:"memory_total_bytes"`
-	VMs               ps.List[vmRaw]     `json:"vms"`
+	LogicalProcessors int                 `json:"logical_processors"`
+	MemoryTotalBytes  int64               `json:"memory_total_bytes"`
+	VMs               ps.List[vmRaw]      `json:"vms"`
 	VSwitches         ps.List[vswitchRaw] `json:"vswitches"`
-	Volumes           ps.List[volumeRaw] `json:"volumes"`
+	Volumes           ps.List[volumeRaw]  `json:"volumes"`
 }
 
 type vmRaw struct {

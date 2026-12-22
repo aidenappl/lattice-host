@@ -20,11 +20,11 @@ var (
 )
 
 const (
-	pdhFmtDouble   = 0x00000200
-	pdhFmtNoCap100 = 0x00008000
-	pdhMoreData    = 0x800007D2
-	pdhNoData      = 0x800007D5
-	pdhInvalidData = 0xC0000BC6
+	pdhFmtDouble    = 0x00000200
+	pdhFmtNoCap100  = 0x00008000
+	pdhMoreData     = 0x800007D2
+	pdhNoData       = 0x800007D5
+	pdhInvalidData  = 0xC0000BC6
 	pdhCstatusValid = 0x00000000
 	pdhCstatusNew   = 0x00000001
 )
