@@ -11,7 +11,7 @@ What it does **not** own: anything Docker (`lattice-runner` runs inside the Linu
 
 | Module | Commands | Status |
 |--------|----------|--------|
-| `hyperv` | `vm_create`, `vm_start`, `vm_stop`, `vm_resize`, `vm_delete`, `vm_console` | built (APL-930) |
+| `hyperv` | `vm_create`, `vm_start`, `vm_stop`, `vm_resize`, `vm_delete`, `vm_console`, `vm_seed_detach` | built (APL-930) |
 | `windows.updates`, `windows.licence`, `windows.reboot` | `updates_install`, `licence_rearm`, `host_reboot` | refused even when listed until APL-931 ships them |
 
 There is no arbitrary-command endpoint, and there never will be.
@@ -127,6 +127,7 @@ One PowerShell collector runs at a time (`agent.psMu`). Budget: under 1 % CPU an
 - **`vm_create`**, idempotent on `lattice_vm_id`, journalled in `jobs\vm-<id>.json` (paths, Hyper-V id, completed steps, the seed's SHA-256 but never the seed: it holds a join token). Steps: `clone_image` (full copy of `images\<image>\…vhdx` to `<storage>\lattice-vm-<id>\disk0.vhdx`; no differencing disks) → `resize_disk` (`Resize-VHD` to `disk_gb`) → `seed_iso` (`seed.iso`, rewritten on every retry so a fresh join token takes effect) → `new_vm` (Gen 2, Notes set in the same run) → `configure` (vCPUs, static memory = `ram_mb`, Secure Boot template MicrosoftUEFICertificateAuthority, static MAC, optional VLAN, seed DVD, COM1 → `\\.\pipe\lattice-vm-<id>`, automatic start with delay, stop action ShutDown) → `start`. A repeat resumes after the last completed step; a finished VM answers at once (one found without a journal is adopted). On failure the VM is kept (`keep_on_failure`, default true) so the API can offer Retry/Destroy; with `keep_on_failure: false` the completed steps are rolled back (VM removed, its files deleted, journal dropped).
 - **`vm_start`**; **`vm_stop`**: guest shutdown, power-off after `timeout_s` (default 120) or at once with `force`; **`vm_resize`**: disk grows online (never shrinks); a CPU/RAM change stops the VM, applies, and starts it again if it was running, even when the change failed.
 - **`vm_delete`**: power off, `Remove-VM`, then delete files only inside its own `lattice-vm-<id>` folder (disk, seed ISO); anything attached from elsewhere is left and listed in `detail.skipped_files`. Deleting a VM that is already gone succeeds.
+- **`vm_seed_detach`** `{job_id, lattice_vm_id}`: removes the DVD drive holding the VM's `seed.iso` (works while running) and deletes the file, only from the VM's own `lattice-vm-<id>` folder; other ISOs stay. Idempotent. Detail `{removed_drives, deleted_iso}`.
 - **`vm_console`**: the last `lines` (default 200, max 2000) of COM1 from a 256 KB rolling buffer per VM, ANSI stripped, credentials redacted (`token=…`, `--token …`, `password: …`, prefixed keys like `ljt_…`, JWTs, bearer tokens). Capture starts with `vm_create`/`vm_start` and follows the managed VMs in each capacity snapshot.
 
 **Golden image (`images/ubuntu-2404/`, APL-928).** Packer `hyperv-iso`, built on a Hyper-V host: Ubuntu 24.04 LTS, Gen 2, Secure Boot template MicrosoftUEFICertificateAuthority, Docker CE, lattice-runner built from its latest release tag into `/opt/lattice-runner` with its systemd unit installed **but not enabled and with no `.env`** (the unit is byte-identical to lattice-runner `cmd/setup.go` `serviceTemplate`; a test checks this when the runner repo is checked out next to this one), Go (the runner's `update.sh` rebuilds from source), `linux-tools-virtual`/`linux-cloud-tools-virtual`/`hyperv-daemons` (`hv-kvp-daemon` reports the guest IP to the host), cloud-init limited to `datasource_list: [ NoCloud, None ]` with growpart/resize_rootfs, serial console on ttyS0 (115200) and a getty there, snapd and `systemd-networkd-wait-online` off for a fast first boot. `cleanup.sh` removes everything per-machine or secret: `.env`, SSH host keys, machine-id, cloud-init state, apt lists; the `packer` build user is locked, loses sudo and is deleted by cloud-init on first boot.
@@ -156,6 +157,8 @@ lattice-host image verify    # re-hash against the manifests
 | `meta-data.tmpl` → `seed.meta_data` | `instance_id` | unique per seed (e.g. `lattice-vm-12-<attempt>`): a new id makes cloud-init run again on a retry |
 | | `hostname` | as above |
 | `network-config.dhcp` → `seed.network_config` (optional) | `mac` | the VM's MAC as `00:15:5d:0a:0b:0c` (lowercase, colons) |
+
+**The seed ISO carries the worker token.** Once the runner has connected, lattice-api sends `vm_seed_detach` for the VM, which detaches the seed DVD and deletes `seed.iso`; rotating the token afterwards is still recommended. A retry of `vm_create` before then rewrites the seed.
 
 The "runner join" is the user-data `runcmd`: write `/opt/lattice-runner/.env` (mode 0600) with `ORCHESTRATOR_URL`, `WORKER_TOKEN`, `WORKER_NAME`, then `systemctl enable --now lattice-runner.service`. cloud-init keeps user-data root-only under `/var/lib/cloud`, and the seed ISO stays attached; treat the token as single-use and have the API rotate it once the runner connects.
 

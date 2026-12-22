@@ -29,6 +29,7 @@ const (
 	MsgVMResize       = "vm_resize"
 	MsgVMDelete       = "vm_delete"
 	MsgVMConsole      = "vm_console"
+	MsgVMSeedDetach   = "vm_seed_detach"
 	MsgUpdatesInstall = "updates_install"
 	MsgLicenceRearm   = "licence_rearm"
 	MsgHostReboot     = "host_reboot"
@@ -52,6 +53,7 @@ var CommandModule = map[string]string{
 	MsgVMResize:       ModuleHyperV,
 	MsgVMDelete:       ModuleHyperV,
 	MsgVMConsole:      ModuleHyperV,
+	MsgVMSeedDetach:   ModuleHyperV,
 	MsgUpdatesInstall: ModuleWindowsUpdates,
 	MsgLicenceRearm:   ModuleWindowsLicence,
 	MsgHostReboot:     ModuleWindowsReboot,
@@ -512,6 +514,10 @@ type VMResize struct {
 	DiskGB      *int64 `json:"disk_gb,omitempty"`
 	TimeoutS    int    `json:"timeout_s,omitempty"`
 }
+
+// vm_seed_detach (payload VMRef): once the runner has joined, remove the
+// seed DVD drive and delete seed.iso (it carries the worker token). Works on
+// a running VM; idempotent. Detail {removed_drives, deleted_iso}.
 
 // VMConsole is vm_console: the tail of COM1. The answer is a succeeded
 // host_job_status with detail {lines: [...], truncated}.

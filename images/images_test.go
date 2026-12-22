@@ -133,6 +133,12 @@ func TestNoSecretsBakedIn(t *testing.T) {
 	if strings.Contains(string(prov), "systemctl enable lattice-runner") || strings.Contains(string(prov), "WORKER_TOKEN") {
 		t.Error("provision.sh enrols or enables the runner; the seed must")
 	}
+	if strings.Contains(string(prov), "api.github.com") || !strings.Contains(string(prov), "git ls-remote --tags --refs") || !strings.Contains(string(prov), "sort -V") {
+		t.Error("runner tag must come from git ls-remote (sort -V), never api.github.com")
+	}
+	if regexp.MustCompile(`GO_VERSION="[0-9]`).Match(prov) || !strings.Contains(string(prov), `"$build/src/go.mod"`) || !strings.Contains(string(prov), "GOTOOLCHAIN=local") {
+		t.Error("Go must come from the runner's go.mod with GOTOOLCHAIN=local")
+	}
 	cfg := string(prov)
 	for _, must := range []string{"datasource_list: [ NoCloud, None ]", "console=ttyS0", "hv-kvp-daemon", "growpart"} {
 		if !strings.Contains(cfg, must) {

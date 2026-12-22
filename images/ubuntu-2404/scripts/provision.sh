@@ -5,14 +5,13 @@
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 RUNNER_REPO="aidenappl/lattice-runner"
-GO_VERSION="1.25.0"
 
 apt-get update
 apt-get -y full-upgrade
 apt-get install -y --no-install-recommends \
   linux-tools-virtual linux-cloud-tools-virtual hyperv-daemons \
   cloud-init cloud-guest-utils cloud-initramfs-growroot \
-  ca-certificates curl git jq
+  ca-certificates curl git
 # hyperv-daemons provides hv-kvp-daemon: the host reads the guest IP from KVP.
 systemctl enable hv-kvp-daemon.service || true
 
@@ -26,18 +25,28 @@ apt-get update
 apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 systemctl enable docker containerd
 
-# Go stays installed: the runner's update.sh rebuilds from source.
-curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tgz
-rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz && rm /tmp/go.tgz
-echo 'export PATH=/usr/local/go/bin:$PATH' > /etc/profile.d/go.sh
-export PATH=/usr/local/go/bin:$PATH
-
+# Resolve the runner tag the way lattice-api install/runner.sh does: git
+# ls-remote, never the GitHub REST API (60 requests/h unauthenticated).
 ref="${RUNNER_REF:-latest}"
 if [ "$ref" = latest ]; then
-  ref=$(curl -fsSL "https://api.github.com/repos/${RUNNER_REPO}/releases/latest" | jq -r .tag_name)
+  ref=$(git ls-remote --tags --refs "https://github.com/${RUNNER_REPO}.git" 'v*' \
+    | awk -F/ '{print $3}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+  [ -n "$ref" ] || { echo "could not resolve the latest lattice-runner tag" >&2; exit 1; }
 fi
 build=$(mktemp -d)
 git clone --depth=1 --branch "$ref" "https://github.com/${RUNNER_REPO}.git" "$build/src"
+
+# Install exactly the Go the runner's go.mod asks for, so the build never
+# depends on GOTOOLCHAIN auto-download. Go stays installed: the runner's
+# update.sh rebuilds from source.
+GO_VERSION=$(awk '$1 == "toolchain" {sub(/^go/, "", $2); print $2; exit}' "$build/src/go.mod")
+[ -n "$GO_VERSION" ] || GO_VERSION=$(awk '$1 == "go" {print $2; exit}' "$build/src/go.mod")
+echo "$GO_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "go.mod has no full Go version: $GO_VERSION" >&2; exit 1; }
+curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tgz
+rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz && rm /tmp/go.tgz
+echo 'export PATH=/usr/local/go/bin:$PATH' > /etc/profile.d/go.sh
+export PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local
+
 mkdir -p /opt/lattice-runner
 (cd "$build/src" && CGO_ENABLED=0 go build -ldflags="-w -s -X main.Version=${ref}" -o /opt/lattice-runner/lattice-runner .)
 rm -rf "$build" /root/go/pkg/mod /root/.cache/go-build
