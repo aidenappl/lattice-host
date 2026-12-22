@@ -2,7 +2,7 @@
 
 Lattice agent for Windows Server / Hyper-V parent hosts: reports inventory, metrics, health, Windows Update state and Hyper-V capacity to Lattice.
 
-> **appleby.cloud** · Go Windows service · read-only (APL-921 phase 1, APL-922)
+> **appleby.cloud** · Go Windows service · read-only by default, Hyper-V VM writes opt-in (APL-921)
 
 ---
 
@@ -16,7 +16,7 @@ Lattice agent for Windows Server / Hyper-V parent hosts: reports inventory, metr
 - **health** every 15 min: disk health and wear, WHEA, unexpected shutdowns, NTFS/disk errors, VSS writers, time drift, Hyper-V services, VM heartbeats, checkpoint age, storage overprovisioning, certificates
 - **updates** every 6 h: pending Windows updates and history, pending reboot, licence (eval expiry, rearms left), Defender
 
-It changes nothing on the host. Write commands are refused (`module_not_writable`) and only arrive in later phases, gated by `writable_modules` in `host.yaml`.
+By default it changes nothing on the host. With `hyperv` in `writable_modules` (set on the host in `host.yaml`) it also builds and manages Lattice worker VMs: create from a golden image with a NoCloud seed, start, stop, resize, delete and serial console, only ever on VMs marked `lattice-vm:<id>`. Every other write command is refused (`module_not_writable`).
 
 ## Role in the appleby.cloud ecosystem
 
@@ -64,6 +64,9 @@ env/          host.yaml and paths
 protocol/     wire contract with lattice-api
 client/       join + outbound WebSocket
 agent/        schedule and command handling
+hyperv/       vm_* write commands (opt-in module)
+console/      VM serial console capture
+seed/         NoCloud seed ISO writer
 collectors/   capacity, metrics, inventory, health, updates (+ testdata fixtures)
 ps/ pdh/      PowerShell executor and PDH sampler interfaces
 secret/       DPAPI-sealed host token

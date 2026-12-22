@@ -40,7 +40,19 @@ type Agent struct {
 	invShape string
 
 	refresh map[string]chan struct{}
+
+	// Writers run write commands, keyed by message type. A command runs
+	// only when its module is in writable_modules AND a writer is set.
+	Writers map[string]Writer
+	// ConsoleSync, when set, is told which Lattice VM ids exist after each
+	// capacity collection (the console capture follows them).
+	ConsoleSync func(ids []int64)
+
+	runCtx context.Context
 }
+
+// Writer runs one write command, reporting host_job_status as it goes.
+type Writer func(ctx context.Context, kind string, payload json.RawMessage, report func(protocol.JobStatus))
 
 // New builds an agent.
 func New(cfg env.Config, c *collectors.Collector) *Agent {
@@ -57,6 +69,9 @@ func New(cfg env.Config, c *collectors.Collector) *Agent {
 
 // Run starts every schedule and the socket, until ctx ends.
 func (a *Agent) Run(ctx context.Context, token string) error {
+	a.mu.Lock()
+	a.runCtx = ctx
+	a.mu.Unlock()
 	// Inventory first: registration needs the OS version from it.
 	a.collectInventory(ctx, true)
 	a.collectCapacity(ctx)
@@ -121,6 +136,15 @@ func (a *Agent) collectCapacity(ctx context.Context) {
 			return
 		}
 		a.send(protocol.MsgHostCapacity, c)
+		if a.ConsoleSync != nil && a.Config.Writable(protocol.ModuleHyperV) {
+			var ids []int64
+			for _, vm := range c.VMs {
+				if vm.LatticeVMID != nil {
+					ids = append(ids, *vm.LatticeVMID)
+				}
+			}
+			a.ConsoleSync(ids)
+		}
 		shape := collectors.CapacityShape(c)
 		a.mu.Lock()
 		changed := a.invShape != "" && a.invShape != shape
@@ -240,12 +264,27 @@ func (a *Agent) handle(c Sender, m protocol.Incoming) {
 		}
 		return
 	}
+	if module, ok := protocol.CommandModule[m.Type]; ok && a.Config.Writable(module) {
+		if w, ok := a.Writers[m.Type]; ok {
+			report := func(st protocol.JobStatus) {
+				if st.JobID == "" {
+					st.JobID = jobID(m)
+				}
+				// A job outlives a reconnect: report on whichever socket is live.
+				out := a.live(c)
+				_ = out.Send(protocol.Envelope{Type: protocol.MsgHostJobStatus, CommandID: m.CommandID, RequestID: m.RequestID,
+					TraceID: m.TraceID, Status: st.Status, Payload: st})
+			}
+			go w(a.ctx(), m.Type, m.Payload, report)
+			return
+		}
+	}
 	status := protocol.JobStatus{JobID: jobID(m), Kind: m.Type, Status: protocol.JobFailed, Detail: map[string]any{}}
 	if module, ok := protocol.CommandModule[m.Type]; ok {
 		status.Error = protocol.ErrModuleNotWritable
 		status.Detail["module"] = module
 		if a.Config.Writable(module) {
-			// Allowed by host.yaml but not built yet (Phase 3/4).
+			// Allowed by host.yaml but not built in this agent yet.
 			status.Detail["reason"] = "not implemented in agent " + env.Version
 		}
 	} else {
@@ -253,6 +292,24 @@ func (a *Agent) handle(c Sender, m protocol.Incoming) {
 	}
 	_ = c.Send(protocol.Envelope{Type: protocol.MsgHostJobStatus, CommandID: m.CommandID, RequestID: m.RequestID,
 		TraceID: m.TraceID, Status: protocol.JobFailed, Payload: status})
+}
+
+func (a *Agent) ctx() context.Context {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.runCtx != nil {
+		return a.runCtx
+	}
+	return context.Background()
+}
+
+func (a *Agent) live(fallback Sender) Sender {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.conn != nil {
+		return a.conn
+	}
+	return fallback
 }
 
 func jobID(m protocol.Incoming) string {
