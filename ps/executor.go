@@ -6,10 +6,12 @@ package ps
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -78,15 +80,59 @@ func firstLine(s string) string {
 	return s
 }
 
-// Fake replays canned output by script name. Calls records every name run.
+// WithParams prepends "$p = <params>" to a script. The parameters travel
+// as base64 JSON, so no value an API sends can become PowerShell source.
+func WithParams(script string, params any) string {
+	b, err := json.Marshal(params)
+	if err != nil {
+		b = []byte("{}")
+	}
+	return "$p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" +
+		base64.StdEncoding.EncodeToString(b) + "')) | ConvertFrom-Json;\n" + script
+}
+
+// ParamsOf decodes the parameters WithParams embedded (for tests).
+func ParamsOf(script string, out any) error {
+	const pre = "FromBase64String('"
+	i := strings.Index(script, pre)
+	if i < 0 {
+		return fmt.Errorf("no params")
+	}
+	rest := script[i+len(pre):]
+	j := strings.IndexByte(rest, '\'')
+	b, err := base64.StdEncoding.DecodeString(rest[:j])
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, out)
+}
+
+// Fake replays canned output by script name. Calls records every name run
+// and Scripts the matching script text. Handler, when set, answers first
+// (return ok=false to fall through to Outputs).
 type Fake struct {
 	Outputs map[string]string
 	Errors  map[string]error
 	Calls   []string
+	Scripts []string
+	Handler func(name, script string) (out string, err error, ok bool)
+	mu      sync.Mutex
 }
 
-func (f *Fake) JSON(_ context.Context, name, _ string, out any) error {
+func (f *Fake) JSON(_ context.Context, name, script string, out any) error {
+	f.mu.Lock()
 	f.Calls = append(f.Calls, name)
+	f.Scripts = append(f.Scripts, script)
+	h := f.Handler
+	f.mu.Unlock()
+	if h != nil {
+		if s, err, ok := h(name, script); ok {
+			if err != nil {
+				return err
+			}
+			return Decode(name, []byte(s), out)
+		}
+	}
 	if err := f.Errors[name]; err != nil {
 		return err
 	}

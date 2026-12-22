@@ -2,6 +2,7 @@ package ps
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -45,5 +46,17 @@ func TestFake(t *testing.T) {
 	}
 	if len(f.Calls) != 2 {
 		t.Fatal(f.Calls)
+	}
+}
+
+func TestWithParamsRoundTrip(t *testing.T) {
+	in := map[string]any{"name": "x'; Remove-Item C:\\ -Recurse #", "n": 3.0}
+	s := WithParams("Get-VM", in)
+	if strings.Contains(s, "Remove-Item") {
+		t.Fatal("a parameter value reached the script source")
+	}
+	var out map[string]any
+	if err := ParamsOf(s, &out); err != nil || out["name"] != in["name"] || out["n"] != 3.0 {
+		t.Fatalf("%v %v", out, err)
 	}
 }
