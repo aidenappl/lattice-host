@@ -27,6 +27,7 @@ import (
 	"github.com/aidenappl/lattice-host/console"
 	"github.com/aidenappl/lattice-host/env"
 	"github.com/aidenappl/lattice-host/hyperv"
+	"github.com/aidenappl/lattice-host/imagestore"
 	"github.com/aidenappl/lattice-host/pdh"
 	"github.com/aidenappl/lattice-host/protocol"
 	"github.com/aidenappl/lattice-host/ps"
@@ -42,6 +43,9 @@ Usage:
   lattice-host service uninstall|start|stop
   lattice-host run                                     run in the foreground (the service runs this)
   lattice-host collect --once --json [--only k,k]      run every collector once and print JSON
+  lattice-host image import <file.vhdx> --name N [--os O] [--version V]
+                                                       register a golden image (copied into the registry)
+  lattice-host image list|verify [name]                show or re-hash registered images
   lattice-host version
 `
 
@@ -60,6 +64,8 @@ func main() {
 		err = cmdRun()
 	case "collect":
 		err = cmdCollect(os.Args[2:])
+	case "image":
+		err = cmdImage(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Println(env.Version)
 	case "help", "--help", "-h":
@@ -285,4 +291,66 @@ func collectOnce(ctx context.Context, cfg env.Config, want map[string]bool, w io
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(out)
+}
+
+func cmdImage(args []string) error {
+	if len(args) == 0 {
+		return errors.New("image needs import, list or verify")
+	}
+	switch args[0] {
+	case "import":
+		fl := flag.NewFlagSet("image import", flag.ExitOnError)
+		name := fl.String("name", "", "registry name, e.g. ubuntu-2404 (what vm_create's image refers to)")
+		osName := fl.String("os", "", "OS label, e.g. \"Ubuntu 24.04 LTS\"")
+		version := fl.String("version", "", "version (default: the file's date, YYYY.MM.DD)")
+		// The file may come before or after the flags.
+		rest := args[1:]
+		var files []string
+		if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+			files, rest = rest[:1], rest[1:]
+		}
+		_ = fl.Parse(rest)
+		files = append(files, fl.Args()...)
+		if len(files) != 1 || *name == "" {
+			return errors.New("usage: image import <file.vhdx> --name N [--os O] [--version V]")
+		}
+		last := -1
+		img, err := imagestore.Import(env.Dir(), files[0], imagestore.ImportOptions{Name: *name, OS: *osName, Version: *version,
+			Progress: func(done, total int64) {
+				if total > 0 {
+					if pct := int(done * 100 / total); pct/10 != last/10 {
+						last = pct
+						fmt.Fprintf(os.Stderr, "\r  copying %d%%", pct)
+					}
+				}
+			}})
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			return err
+		}
+		b, _ := json.MarshalIndent(img, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	case "list":
+		b, _ := json.MarshalIndent(imagestore.List(env.Dir()), "", "  ")
+		fmt.Println(string(b))
+		return nil
+	case "verify":
+		var bad []string
+		for _, img := range imagestore.List(env.Dir()) {
+			if len(args) > 1 && img.Name != args[1] {
+				continue
+			}
+			if err := imagestore.Verify(img); err != nil {
+				bad = append(bad, err.Error())
+				continue
+			}
+			fmt.Printf("%s %s ok\n", img.Name, img.Version)
+		}
+		if len(bad) > 0 {
+			return errors.New(strings.Join(bad, "; "))
+		}
+		return nil
+	}
+	return fmt.Errorf("unknown image command %q", args[0])
 }
