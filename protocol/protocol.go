@@ -1,0 +1,448 @@
+// Package protocol is the lattice-api ⇄ lattice-host wire contract. It mirrors
+// lattice-api socket/host_protocol.go field for field: change both sides
+// together (APL-921), never one alone.
+package protocol
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// Host -> API message types.
+const (
+	MsgHostRegistration = "host_registration"
+	MsgHostMetrics      = "host_metrics"
+	MsgHostInventory    = "host_inventory"
+	MsgHostHealth       = "host_health"
+	MsgHostUpdates      = "host_updates"
+	MsgHostCapacity     = "host_capacity"
+	MsgHostJobStatus    = "host_job_status"
+)
+
+// API -> host message types. Everything past host_refresh needs a writable
+// module (Phase 3/4); until then the host refuses them.
+const (
+	MsgHostRefresh    = "host_refresh"
+	MsgVMCreate       = "vm_create"
+	MsgVMStart        = "vm_start"
+	MsgVMStop         = "vm_stop"
+	MsgVMResize       = "vm_resize"
+	MsgVMDelete       = "vm_delete"
+	MsgVMConsole      = "vm_console"
+	MsgUpdatesInstall = "updates_install"
+	MsgLicenceRearm   = "licence_rearm"
+	MsgHostReboot     = "host_reboot"
+	MsgConnected      = "connected"
+)
+
+// Modules a host may report in writable_modules, and the module each
+// write command belongs to.
+const (
+	ModuleHyperV         = "hyperv"
+	ModuleWindowsUpdates = "windows.updates"
+	ModuleWindowsLicence = "windows.licence"
+	ModuleWindowsReboot  = "windows.reboot"
+)
+
+// CommandModule maps a write command to the module that must be writable.
+var CommandModule = map[string]string{
+	MsgVMCreate:       ModuleHyperV,
+	MsgVMStart:        ModuleHyperV,
+	MsgVMStop:         ModuleHyperV,
+	MsgVMResize:       ModuleHyperV,
+	MsgVMDelete:       ModuleHyperV,
+	MsgVMConsole:      ModuleHyperV,
+	MsgUpdatesInstall: ModuleWindowsUpdates,
+	MsgLicenceRearm:   ModuleWindowsLicence,
+	MsgHostReboot:     ModuleWindowsReboot,
+}
+
+// Job statuses and the refusal error.
+const (
+	JobRunning           = "running"
+	JobSucceeded         = "succeeded"
+	JobFailed            = "failed"
+	ErrModuleNotWritable = "module_not_writable"
+	ErrUnknownCommand    = "unknown_command"
+)
+
+// Health statuses.
+const (
+	StatusOK      = "ok"
+	StatusWarn    = "warn"
+	StatusCrit    = "crit"
+	StatusUnknown = "unknown"
+)
+
+// Capabilities a read-only host reports.
+var Capabilities = []string{"core", "metrics", "health", "windows.updates", "hyperv"}
+
+// Envelope is what the host sends (same shape as the worker socket).
+type Envelope struct {
+	Type      string     `json:"type"`
+	CommandID string     `json:"command_id,omitempty"`
+	RequestID string     `json:"request_id,omitempty"`
+	TraceID   string     `json:"trace_id,omitempty"`
+	IssuedAt  *time.Time `json:"issued_at,omitempty"`
+	Status    string     `json:"status,omitempty"`
+	Payload   any        `json:"payload,omitempty"`
+}
+
+// Incoming is a message from the API.
+type Incoming struct {
+	Type      string          `json:"type"`
+	CommandID string          `json:"command_id,omitempty"`
+	RequestID string          `json:"request_id,omitempty"`
+	TraceID   string          `json:"trace_id,omitempty"`
+	Status    string          `json:"status,omitempty"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
+}
+
+// JoinRequest is POST /api/hosts/join.
+type JoinRequest struct {
+	JoinToken    string `json:"join_token"`
+	Hostname     string `json:"hostname"`
+	OSFamily     string `json:"os_family"`
+	OSVersion    string `json:"os_version"`
+	Hypervisor   string `json:"hypervisor"`
+	AgentVersion string `json:"agent_version"`
+}
+
+// JoinResponse is its answer (inside the responder's data).
+type JoinResponse struct {
+	ServerID  int64  `json:"server_id"`
+	HostToken string `json:"host_token"`
+}
+
+// Registration is host_registration.
+type Registration struct {
+	AgentVersion    string   `json:"agent_version"`
+	Hostname        string   `json:"hostname"`
+	OSFamily        string   `json:"os_family"`
+	OSVersion       string   `json:"os_version"`
+	Build           string   `json:"build"`
+	UBR             int      `json:"ubr"`
+	Edition         string   `json:"edition"`
+	Hypervisor      string   `json:"hypervisor"`
+	Capabilities    []string `json:"capabilities"`
+	WritableModules []string `json:"writable_modules"`
+}
+
+// Metrics is host_metrics.
+type Metrics struct {
+	TS        time.Time        `json:"ts"`
+	CPU       CPUMetrics       `json:"cpu"`
+	Memory    MemoryMetrics    `json:"memory"`
+	Disks     []DiskMetrics    `json:"disks"`
+	Volumes   []VolumeSpace    `json:"volumes"`
+	NICs      []NICMetrics     `json:"nics"`
+	VSwitches []VSwitchTraffic `json:"vswitches"`
+	VMs       []VMMetrics      `json:"vms"`
+	Agent     AgentMetrics     `json:"agent"`
+}
+
+type CPUMetrics struct {
+	LPCount           int       `json:"lp_count"`
+	TotalRunPct       float64   `json:"total_run_pct"`
+	HypervisorRunPct  float64   `json:"hypervisor_run_pct"`
+	ParentPct         float64   `json:"parent_pct"`
+	WaitPerDispatchNS float64   `json:"wait_per_dispatch_ns"`
+	PerLPPct          []float64 `json:"per_lp_pct"`
+}
+
+type MemoryMetrics struct {
+	TotalMB       int64 `json:"total_mb"`
+	AvailableMB   int64 `json:"available_mb"`
+	CommittedMB   int64 `json:"committed_mb"`
+	HostReserveMB int64 `json:"host_reserve_mb"`
+}
+
+type DiskMetrics struct {
+	Name           string  `json:"name"`
+	ReadIOPS       float64 `json:"read_iops"`
+	WriteIOPS      float64 `json:"write_iops"`
+	ReadBps        float64 `json:"read_bps"`
+	WriteBps       float64 `json:"write_bps"`
+	ReadLatencyMS  float64 `json:"read_latency_ms"`
+	WriteLatencyMS float64 `json:"write_latency_ms"`
+	QueueLen       float64 `json:"queue_len"`
+}
+
+type VolumeSpace struct {
+	Path       string `json:"path"`
+	TotalBytes int64  `json:"total_bytes"`
+	FreeBytes  int64  `json:"free_bytes"`
+}
+
+type NICMetrics struct {
+	Name      string  `json:"name"`
+	RxBps     float64 `json:"rx_bps"`
+	TxBps     float64 `json:"tx_bps"`
+	Errors    int64   `json:"errors"`
+	Drops     int64   `json:"drops"`
+	LinkUp    bool    `json:"link_up"`
+	SpeedMbps int64   `json:"speed_mbps"`
+}
+
+type VSwitchTraffic struct {
+	Name  string  `json:"name"`
+	RxBps float64 `json:"rx_bps"`
+	TxBps float64 `json:"tx_bps"`
+}
+
+type VMMetrics struct {
+	HVID          string          `json:"hv_id"`
+	Name          string          `json:"name"`
+	State         string          `json:"state"`
+	VCPUs         int             `json:"vcpus"`
+	CPUGuestPct   float64         `json:"cpu_guest_pct"`
+	MemAssignedMB int64           `json:"mem_assigned_mb"`
+	MemDemandMB   int64           `json:"mem_demand_mb"`
+	MemPressure   float64         `json:"mem_pressure"`
+	Disks         []VMDiskMetrics `json:"disks"`
+	NICs          []VMNICMetrics  `json:"nics"`
+}
+
+type VMDiskMetrics struct {
+	Path      string  `json:"path"`
+	ReadIOPS  float64 `json:"read_iops"`
+	WriteIOPS float64 `json:"write_iops"`
+	ReadBps   float64 `json:"read_bps"`
+	WriteBps  float64 `json:"write_bps"`
+	SizeBytes int64   `json:"size_bytes"`
+	MaxBytes  int64   `json:"max_bytes"`
+}
+
+type VMNICMetrics struct {
+	MAC   string  `json:"mac"`
+	RxBps float64 `json:"rx_bps"`
+	TxBps float64 `json:"tx_bps"`
+}
+
+type AgentMetrics struct {
+	CPUPct float64 `json:"cpu_pct"`
+	RSSMB  float64 `json:"rss_mb"`
+}
+
+// Inventory is host_inventory.
+type Inventory struct {
+	System    SystemInfo    `json:"system"`
+	CPU       CPUInfo       `json:"cpu"`
+	Memory    MemoryInfo    `json:"memory"`
+	Disks     []DiskInfo    `json:"disks"`
+	Volumes   []VolumeInfo  `json:"volumes"`
+	NICs      []NICInfo     `json:"nics"`
+	VSwitches []VSwitchInfo `json:"vswitches"`
+	OS        OSInfo        `json:"os"`
+	HyperV    HyperVInfo    `json:"hyperv"`
+}
+
+type SystemInfo struct {
+	Manufacturer string `json:"manufacturer"`
+	Model        string `json:"model"`
+	Serial       string `json:"serial"`
+	BIOSVersion  string `json:"bios_version"`
+	BIOSDate     string `json:"bios_date"`
+	SecureBoot   *bool  `json:"secure_boot"`
+	TPM          *bool  `json:"tpm"`
+}
+
+type CPUInfo struct {
+	Model          string `json:"model"`
+	Sockets        int    `json:"sockets"`
+	Cores          int    `json:"cores"`
+	Threads        int    `json:"threads"`
+	BaseMHz        int    `json:"base_mhz"`
+	MaxMHz         int    `json:"max_mhz"`
+	Virtualization bool   `json:"virtualization"`
+}
+
+type MemoryInfo struct {
+	TotalMB    int64      `json:"total_mb"`
+	DIMMs      []DIMMInfo `json:"dimms"`
+	SlotsTotal int        `json:"slots_total"`
+	ECC        bool       `json:"ecc"`
+}
+
+type DIMMInfo struct {
+	Slot         string `json:"slot"`
+	SizeMB       int64  `json:"size_mb"`
+	SpeedMHz     int    `json:"speed_mhz"`
+	PartNumber   string `json:"part_number"`
+	Manufacturer string `json:"manufacturer"`
+}
+
+type DiskInfo struct {
+	ID        string `json:"id"`
+	Model     string `json:"model"`
+	Serial    string `json:"serial"`
+	Firmware  string `json:"firmware"`
+	SizeBytes int64  `json:"size_bytes"`
+	MediaType string `json:"media_type"`
+	BusType   string `json:"bus_type"`
+}
+
+type VolumeInfo struct {
+	Path      string `json:"path"`
+	Label     string `json:"label"`
+	FS        string `json:"fs"`
+	SizeBytes int64  `json:"size_bytes"`
+	FreeBytes int64  `json:"free_bytes"`
+	BitLocker string `json:"bitlocker"`
+}
+
+type NICInfo struct {
+	Name          string `json:"name"`
+	MAC           string `json:"mac"`
+	SpeedMbps     int64  `json:"speed_mbps"`
+	DriverVersion string `json:"driver_version"`
+	VSwitch       string `json:"vswitch"`
+}
+
+type VSwitchInfo struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+	NIC  string `json:"nic"`
+	VLAN *int   `json:"vlan"`
+}
+
+type OSInfo struct {
+	Edition     string `json:"edition"`
+	Version     string `json:"version"`
+	Build       string `json:"build"`
+	UBR         int    `json:"ubr"`
+	InstallDate string `json:"install_date"`
+	Domain      string `json:"domain"`
+	Timezone    string `json:"timezone"`
+	TimeSource  string `json:"time_source"`
+}
+
+type HyperVInfo struct {
+	Version       string `json:"version"`
+	NUMANodes     int    `json:"numa_nodes"`
+	VMPath        string `json:"vm_path"`
+	VHDPath       string `json:"vhd_path"`
+	LiveMigration bool   `json:"live_migration"`
+}
+
+// Health is host_health.
+type Health struct {
+	Checks []HealthCheck `json:"checks"`
+}
+
+type HealthCheck struct {
+	Key        string         `json:"key"`
+	Status     string         `json:"status"`
+	Summary    string         `json:"summary"`
+	Evidence   map[string]any `json:"evidence"`
+	ObservedAt time.Time      `json:"observed_at"`
+}
+
+// Health check keys.
+const (
+	CheckDiskHealth         = "disk.health"
+	CheckDiskReliability    = "disk.reliability"
+	CheckHardwareWHEA       = "hardware.whea"
+	CheckUnexpectedShutdown = "os.unexpected_shutdown"
+	CheckNTFSEvents         = "disk.ntfs_events"
+	CheckVSSWriters         = "vss.writers"
+	CheckTimeDrift          = "time.drift"
+	CheckHyperVServices     = "hyperv.services"
+	CheckVMIntegration      = "vm.integration"
+	CheckCheckpointsAge     = "checkpoints.age"
+	CheckOverprovisioning   = "storage.overprovisioning"
+	CheckCertsExpiring      = "certs.expiring"
+)
+
+// Updates is host_updates.
+type Updates struct {
+	CheckedAt          time.Time       `json:"checked_at"`
+	CheckOK            bool            `json:"check_ok"`
+	CheckError         string          `json:"check_error"`
+	Source             string          `json:"source"`
+	Pending            []PendingUpdate `json:"pending"`
+	History            []UpdateHistory `json:"history"`
+	RebootPending      bool            `json:"reboot_pending"`
+	RebootPendingSince *time.Time      `json:"reboot_pending_since"`
+	RebootReasons      []string        `json:"reboot_reasons"`
+	Licence            Licence         `json:"licence"`
+	Defender           Defender        `json:"defender"`
+}
+
+type PendingUpdate struct {
+	ID             string     `json:"id"`
+	Title          string     `json:"title"`
+	Classification string     `json:"classification"`
+	Severity       string     `json:"severity"`
+	SizeBytes      int64      `json:"size_bytes"`
+	ReleasedAt     *time.Time `json:"released_at"`
+	RebootRequired bool       `json:"reboot_required"`
+}
+
+type UpdateHistory struct {
+	ID          string     `json:"id"`
+	Title       string     `json:"title"`
+	Result      string     `json:"result"`
+	HResult     string     `json:"hresult"`
+	InstalledAt *time.Time `json:"installed_at"`
+}
+
+type Licence struct {
+	Name            string     `json:"name"`
+	Status          string     `json:"status"`
+	Eval            bool       `json:"eval"`
+	ExpiresAt       *time.Time `json:"expires_at"`
+	RearmsRemaining *int       `json:"rearms_remaining"`
+}
+
+type Defender struct {
+	Enabled             bool    `json:"enabled"`
+	DefinitionsVersion  string  `json:"definitions_version"`
+	DefinitionsAgeHours float64 `json:"definitions_age_hours"`
+}
+
+// Capacity is host_capacity.
+type Capacity struct {
+	LogicalProcessors int           `json:"logical_processors"`
+	MemoryTotalMB     int64         `json:"memory_total_mb"`
+	VMs               []CapacityVM  `json:"vms"`
+	Storage           []VolumeSpace `json:"storage"`
+	VSwitches         []VSwitchInfo `json:"vswitches"`
+	Images            []Image       `json:"images"`
+}
+
+type CapacityVM struct {
+	HVID        string `json:"hv_id"`
+	Name        string `json:"name"`
+	Notes       string `json:"notes"`
+	State       string `json:"state"`
+	VCPUs       int    `json:"vcpus"`
+	StartupMB   int64  `json:"startup_mb"`
+	AssignedMB  int64  `json:"assigned_mb"`
+	LatticeVMID *int64 `json:"lattice_vm_id"`
+}
+
+type Image struct {
+	Name      string     `json:"name"`
+	OS        string     `json:"os"`
+	Version   string     `json:"version"`
+	Path      string     `json:"path"`
+	SHA256    string     `json:"sha256"`
+	SizeBytes int64      `json:"size_bytes"`
+	BuiltAt   *time.Time `json:"built_at"`
+}
+
+// JobStatus is host_job_status.
+type JobStatus struct {
+	JobID  string         `json:"job_id"`
+	Kind   string         `json:"kind"`
+	Step   string         `json:"step"`
+	Status string         `json:"status"`
+	Error  string         `json:"error"`
+	Detail map[string]any `json:"detail"`
+}
+
+// Refresh is host_refresh's payload.
+type Refresh struct {
+	What string `json:"what"`
+}

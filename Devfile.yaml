@@ -1,0 +1,22 @@
+commands:
+    - name: build
+      description: Cross-build the Windows binary into bin/
+      run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-w -s" -o bin/lattice-host_windows_amd64.exe .
+    - name: run
+      description: Collect once on this machine (stubs off Windows) and print JSON
+      run: LATTICE_HOST_DIR=$(mktemp -d) go run . collect --once --json
+    - name: test
+      description: Run unit tests
+      run: go test ./...
+    - name: fmt
+      description: Format code
+      run: gofmt -w -s .
+    - name: vet
+      description: Vet for this OS and for Windows
+      run: go vet ./... && GOOS=windows GOARCH=amd64 go vet ./...
+    - name: check
+      description: Run all checks
+      run: gofmt -w -s . && go vet ./... && GOOS=windows GOARCH=amd64 go vet ./... && go test ./...
+    - name: tidy
+      description: Tidy dependencies
+      run: go mod tidy
