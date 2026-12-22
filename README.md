@@ -1,5 +1,81 @@
 # lattice-host
 
-Lattice host agent for Windows Server / Hyper-V parent hosts (APL-921).
+Lattice agent for Windows Server / Hyper-V parent hosts: reports inventory, metrics, health, Windows Update state and Hyper-V capacity to Lattice.
 
-> **appleby.cloud** · Go Windows service · scaffolding in progress
+> **appleby.cloud** · Go Windows service · read-only (APL-921 phase 1, APL-922)
+
+---
+
+## Overview
+
+`lattice-host` runs as the `LatticeHost` Windows service on a Hyper-V host. It dials out to lattice-api over a WebSocket and sends:
+
+- **metrics** every 15 s: hypervisor CPU, memory, disks, NICs, virtual switches, per-VM CPU/memory/disk/NIC
+- **capacity** every 60 s: VMs (with their Lattice VM id from Notes), volumes, switches, images
+- **inventory** at start, hourly and on change: hardware, firmware, disks, NICs, OS, Hyper-V settings
+- **health** every 15 min: disk health and wear, WHEA, unexpected shutdowns, NTFS/disk errors, VSS writers, time drift, Hyper-V services, VM heartbeats, checkpoint age, storage overprovisioning, certificates
+- **updates** every 6 h: pending Windows updates and history, pending reboot, licence (eval expiry, rearms left), Defender
+
+It changes nothing on the host. Write commands are refused (`module_not_writable`) and only arrive in later phases, gated by `writable_modules` in `host.yaml`.
+
+## Role in the appleby.cloud ecosystem
+
+Part of **Lattice**: lattice-api enrols the host and stores what it reports, lattice-web shows it on the Servers pages, and lattice-runner runs inside the Linux VMs. The wire contract is `protocol/` here and `socket/host_protocol.go` in lattice-api.
+
+## Tech stack
+
+Go 1.26 (cross-compiled for Windows, no cgo), gorilla/websocket, golang.org/x/sys/windows (PDH, DPAPI, service manager), yaml.v3, Windows PowerShell 5.1 for CIM, Hyper-V and the Windows Update Agent API.
+
+## Getting started
+
+### Prerequisites
+
+- Windows Server 2019+ with the Hyper-V role, an administrator PowerShell
+- A join token from Lattice > Servers (single use, 30 minutes)
+- For development: Go 1.26 on any OS
+
+### Setup
+
+Use the installer from Lattice > Servers, or by hand:
+
+```powershell
+lattice-host.exe join --api https://lattice-api.appleby.cloud --token <join token>
+lattice-host.exe service install
+lattice-host.exe collect --once --json   # check every collector
+```
+
+The service account needs **Hyper-V Administrators**, **Performance Monitor Users** and **Event Log Readers**; see AGENTS.md, "Service account and rights".
+
+## Development
+
+| Command | What it does |
+|---------|--------------|
+| `dev test` | Unit tests (fakes replace PowerShell and PDH, so they run on macOS/Linux) |
+| `dev vet` | `go vet` for this OS and for Windows |
+| `dev build` | Build `bin/lattice-host_windows_amd64.exe` |
+| `dev check` | gofmt, both vets and tests |
+| `dev run` | `collect --once --json` on this machine (errors off Windows; shows the shape) |
+
+## Project structure
+
+```
+main.go       CLI (join, service, run, collect, version)
+env/          host.yaml and paths
+protocol/     wire contract with lattice-api
+client/       join + outbound WebSocket
+agent/        schedule and command handling
+collectors/   capacity, metrics, inventory, health, updates (+ testdata fixtures)
+ps/ pdh/      PowerShell executor and PDH sampler interfaces
+secret/       DPAPI-sealed host token
+service/      Windows service
+```
+
+## Deployment
+
+Every push to `main` cuts the next patch release with `lattice-host_windows_amd64.exe` and its `.sha256`, which lattice-api's `/install/host` installs. `[release-minor]` or `[release-major]` in a commit message bumps further.
+
+## Contributing & further reading
+
+- [AGENTS.md](AGENTS.md): architecture, collectors, thresholds, rights, guardrails
+- [lattice-api](https://github.com/aidenappl/lattice-api), [lattice-web](https://github.com/aidenappl/lattice-web), [lattice-runner](https://github.com/aidenappl/lattice-runner)
+- Nexus project APL-921

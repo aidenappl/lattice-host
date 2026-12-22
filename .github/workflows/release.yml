@@ -1,0 +1,95 @@
+# Release: every push to main (code, not docs) cuts the next patch version,
+# or minor/major with [release-minor] / [release-major] in a commit message,
+# and publishes lattice-host_windows_amd64.exe + .sha256. lattice-api's
+# /install/host script downloads those assets from the latest release, so
+# the names are a contract: never rename them alone.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', '.nexus.toml']
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Version bump
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ${{ fromJSON(vars.LATTICE_CI_RUNS_ON || '["self-hosted","lattice-worker"]') }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Test
+        run: go vet ./... && go test ./...
+
+      - name: Resolve version
+        id: version
+        # Messages come in through env, never ${{ }} interpolation into the
+        # script: a quote in a commit message must not become shell source.
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+          BEFORE: ${{ github.event.before }}
+          RELEASE_INPUT: ${{ inputs.release }}
+        run: |
+          if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] \
+             && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            MSG="$MSG $(git log --format=%B "$BEFORE..HEAD" | tr '\n' ' ')"
+          fi
+          BUMP=patch
+          if [ -n "$RELEASE_INPUT" ]; then BUMP=$RELEASE_INPUT
+          elif echo "$MSG" | grep -q '\[release-major\]'; then BUMP=major
+          elif echo "$MSG" | grep -q '\[release-minor\]'; then BUMP=minor
+          fi
+          git fetch --tags --force
+          LATEST=$(git tag --list 'v*' --sort=-version:refname | head -n 1)
+          [ -z "$LATEST" ] && LATEST=v0.0.0
+          VER=${LATEST#v}
+          MAJOR=$(echo "$VER" | cut -d. -f1); MINOR=$(echo "$VER" | cut -d. -f2); PATCH=$(echo "$VER" | cut -d. -f3)
+          case "$BUMP" in
+            major) MAJOR=$((MAJOR+1)); MINOR=0; PATCH=0 ;;
+            minor) MINOR=$((MINOR+1)); PATCH=0 ;;
+            *) PATCH=$((PATCH+1)) ;;
+          esac
+          echo "value=v${MAJOR}.${MINOR}.${PATCH}" >> "$GITHUB_OUTPUT"
+          echo "Releasing v${MAJOR}.${MINOR}.${PATCH} (after $LATEST, $BUMP)"
+
+      - name: Build
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          mkdir -p dist
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
+            -ldflags="-w -s -X github.com/aidenappl/lattice-host/env.Version=$VERSION" \
+            -o dist/lattice-host_windows_amd64.exe .
+          cd dist && sha256sum lattice-host_windows_amd64.exe > lattice-host_windows_amd64.exe.sha256
+          cat lattice-host_windows_amd64.exe.sha256
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.version.outputs.value }}
+          name: ${{ steps.version.outputs.value }}
+          generate_release_notes: true
+          files: |
+            dist/lattice-host_windows_amd64.exe
+            dist/lattice-host_windows_amd64.exe.sha256
