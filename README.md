@@ -16,7 +16,7 @@ Lattice agent for Windows Server / Hyper-V parent hosts: reports inventory, metr
 - **health** every 15 min: disk health and wear, WHEA, unexpected shutdowns, NTFS/disk errors, VSS writers, time drift, Hyper-V services, VM heartbeats, checkpoint age, storage overprovisioning, certificates
 - **updates** every 6 h: pending Windows updates and history, pending reboot, licence (eval expiry, rearms left), Defender
 
-By default it changes nothing on the host. With `hyperv` in `writable_modules` (set on the host in `host.yaml`) it also builds and manages Lattice worker VMs: create from a golden image with a NoCloud seed, start, stop, resize, delete and serial console, only ever on VMs marked `lattice-vm:<id>`. Every other write command is refused (`module_not_writable`).
+By default it changes nothing on the host. With `hyperv` in `writable_modules` (set on the host in `host.yaml`) it also builds and manages Lattice worker VMs: create from a golden image with a NoCloud seed, start, stop, resize, delete and serial console, only ever on VMs marked `lattice-vm:<id>`. Likewise `windows.updates`, `windows.licence` and `windows.reboot` enable installing Windows updates, rearming an evaluation licence and a planned reboot, each step sent by Lattice's patch flow. Anything not listed is refused (`module_not_writable`).
 
 ## Role in the appleby.cloud ecosystem
 
@@ -65,6 +65,7 @@ protocol/     wire contract with lattice-api
 client/       join + outbound WebSocket
 agent/        schedule and command handling
 hyperv/       vm_* write commands (opt-in module)
+winops/       updates_install, licence_rearm, host_reboot (opt-in modules)
 console/      VM serial console capture
 seed/         NoCloud seed ISO writer
 imagestore/   golden image registry (image import/list/verify)
