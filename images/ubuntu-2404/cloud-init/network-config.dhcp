@@ -1,0 +1,11 @@
+# Optional seed.network_config: DHCP on the one NIC, matched by the static
+# MAC vm_create sets (so the name doesn't matter). Omit it and cloud-init's
+# fallback does the same.
+version: 2
+ethernets:
+  nic0:
+    match:
+      macaddress: {{mac}}
+    set-name: eth0
+    dhcp4: true
+    dhcp6: false
