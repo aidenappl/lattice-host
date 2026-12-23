@@ -40,11 +40,13 @@ Use the installer from Lattice > Servers, or by hand:
 
 ```powershell
 lattice-host.exe join --api https://lattice-api.appleby.cloud --token <join token>
-lattice-host.exe service install
+lattice-host.exe service install          # the service, plus the SYSTEM maintenance task LatticeHostMaint
 lattice-host.exe collect --once --json   # check every collector
 ```
 
-The service account needs **Hyper-V Administrators**, **Performance Monitor Users** and **Event Log Readers**; see AGENTS.md, "Service account and rights".
+The service account needs **Hyper-V Administrators**, **Performance Monitor Users** and **Event Log Readers**; see AGENTS.md, "Service account and rights". It is not an administrator, so the steps that need one (searching and installing Windows updates, rearming the licence, scheduling a reboot) go to the `LatticeHostMaint` scheduled task, which runs one fixed action as SYSTEM per request. On a host whose service was installed before the task existed, run `lattice-host.exe service install-helper` once as an administrator. Lattice shows whether it is there (`maint_helper` on the server).
+
+Threat model: a compromised agent can only *request* those fixed, strictly validated actions. It cannot change what runs as SYSTEM: the task runs a separate copy of the binary in `C:\Program Files\Lattice Host Maint`, which only SYSTEM and Administrators can write (the service's own exe is writable by the service account so it can update itself, so the task never runs it), the helper checks its location and ACLs before every request, and it updates its copy only to a newer release it downloads and verifies itself.
 
 ## Development
 
@@ -65,7 +67,8 @@ protocol/     wire contract with lattice-api
 client/       join + outbound WebSocket
 agent/        schedule and command handling
 hyperv/       vm_* write commands (opt-in module)
-winops/       updates_install, licence_rearm, host_reboot (opt-in modules)
+winops/       updates_install, licence_rearm, host_reboot (opt-in modules); the helper's action table
+maint/        the SYSTEM maintenance helper: task definition, request/result files, runner choice
 imagebuild/   image_build: runs the embedded golden-image build (opt-in module images.build)
 console/      VM serial console capture
 seed/         NoCloud seed ISO writer

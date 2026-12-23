@@ -417,7 +417,26 @@ type Capacity struct {
 	Storage           []VolumeSpace `json:"storage"`
 	VSwitches         []VSwitchInfo `json:"vswitches"`
 	Images            []Image       `json:"images"`
+	// MaintHelper says how windows.* maintenance can run here (APL-931):
+	// "not_needed" (the agent is elevated: LocalSystem on a domain
+	// controller), "present" (not elevated; the SYSTEM task LatticeHostMaint
+	// is registered and runnable by the service account) or "missing"
+	// (neither: updates_install, licence_rearm and host_reboot are refused
+	// with maint_helper_missing, so the API should not plan them).
+	MaintHelper string `json:"maint_helper,omitempty"`
+	// MaintHelperVersion is the release of the helper's protected copy
+	// (C:\Program Files\Lattice Host Maint) when maint_helper is present. The
+	// agent sends helper_update after its own update; an older value means
+	// that failed (re-run lattice-host service install-helper).
+	MaintHelperVersion string `json:"maint_helper_version,omitempty"`
 }
+
+// Values of Capacity.MaintHelper.
+const (
+	MaintHelperNotNeeded = "not_needed"
+	MaintHelperPresent   = "present"
+	MaintHelperMissing   = "missing"
+)
 
 type CapacityVM struct {
 	HVID        string `json:"hv_id"`
@@ -600,6 +619,10 @@ const (
 	ErrNoRearms    = "no_rearms_left"
 	ErrVMsRunning  = "vms_running"
 	ErrNoneToApply = "nothing_to_install"
+	// ErrMaintHelperMissing: the agent is not elevated and the SYSTEM
+	// maintenance task is not installed (host_capacity.maint_helper
+	// "missing"); run lattice-host service install-helper as an admin.
+	ErrMaintHelperMissing = "maint_helper_missing"
 )
 
 // --- Agent self-update (APL-1024, module agent.update).

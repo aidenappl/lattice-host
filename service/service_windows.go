@@ -90,6 +90,25 @@ func RestartArmed() error {
 	return nil
 }
 
+// Config reports the installed service's executable and account.
+func Config() (exe, account string, err error) {
+	m, err := mgr.Connect()
+	if err != nil {
+		return "", "", err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(Name)
+	if err != nil {
+		return "", "", fmt.Errorf("service %s is not installed", Name)
+	}
+	defer s.Close()
+	c, err := s.Config()
+	if err != nil {
+		return "", "", err
+	}
+	return ExeOf(c.BinaryPathName), c.ServiceStartName, nil
+}
+
 // Uninstall stops and removes the service.
 func Uninstall() error {
 	m, err := mgr.Connect()

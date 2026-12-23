@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aidenappl/lattice-host/maint"
 	"github.com/aidenappl/lattice-host/pdh"
 	"github.com/aidenappl/lattice-host/protocol"
 	"github.com/aidenappl/lattice-host/ps"
@@ -25,6 +26,14 @@ import (
 type Collector struct {
 	PS  ps.Executor
 	PDH pdh.Sampler
+	// Search runs the Windows Update search (action updates_search). It
+	// needs an administrator, so a non-elevated agent sends it to the SYSTEM
+	// helper (maint.Router); nil runs it through PS.
+	Search maint.Runner
+	// MaintHelper reports host_capacity.maint_helper and MaintHelperVersion
+	// maint_helper_version; nil leaves them out.
+	MaintHelper        func() string
+	MaintHelperVersion func() string
 	// Dir holds state.json and images/.
 	Dir string
 	Now func() time.Time
@@ -114,6 +123,12 @@ func (c *Collector) Capacity(ctx context.Context) (protocol.Capacity, error) {
 		Storage:           []protocol.VolumeSpace{},
 		VSwitches:         []protocol.VSwitchInfo{},
 		Images:            c.Images(),
+	}
+	if c.MaintHelper != nil {
+		out.MaintHelper = c.MaintHelper()
+	}
+	if c.MaintHelperVersion != nil {
+		out.MaintHelperVersion = c.MaintHelperVersion()
 	}
 	for _, v := range raw.VMs {
 		out.VMs = append(out.VMs, protocol.CapacityVM{

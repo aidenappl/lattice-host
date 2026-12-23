@@ -23,7 +23,7 @@ var now = time.Date(2026, 12, 21, 16, 0, 0, 0, time.UTC)
 func fixtures(t *testing.T) *ps.Fake {
 	t.Helper()
 	f := &ps.Fake{Outputs: map[string]string{}}
-	for _, n := range []string{"capacity", "inventory", "health", "updates"} {
+	for _, n := range []string{"capacity", "inventory", "health", "updates", "updates_search"} {
 		b, err := os.ReadFile(filepath.Join("testdata", n+".json"))
 		if err != nil {
 			t.Fatal(err)
@@ -288,7 +288,8 @@ func TestUpdates(t *testing.T) {
 	}
 	// Cleared once the reboot happened.
 	f := c.PS.(*ps.Fake)
-	f.Outputs["updates"] = `{"check_ok":true,"pending":[],"history":[],"reboot":{"cbs":false,"wu":false,"file_rename":false},"licence":{"error":"x"},"defender":{"error":"y"}}`
+	f.Outputs["updates"] = `{"reboot":{"cbs":false,"wu":false,"file_rename":false},"licence":{"error":"x"},"defender":{"error":"y"}}`
+	f.Outputs["updates_search"] = `{"check_ok":true,"pending":[],"history":[]}`
 	u3, _ := c2.Updates(context.Background())
 	if u3.RebootPending || u3.RebootPendingSince != nil || u3.Licence.Status != "unknown" || c2.loadState().RebootPendingSince != nil {
 		t.Errorf("after reboot = %+v", u3)

@@ -31,6 +31,7 @@ import (
 	"github.com/aidenappl/lattice-host/hyperv"
 	"github.com/aidenappl/lattice-host/imagebuild"
 	"github.com/aidenappl/lattice-host/imagestore"
+	"github.com/aidenappl/lattice-host/maint"
 	"github.com/aidenappl/lattice-host/pdh"
 	"github.com/aidenappl/lattice-host/protocol"
 	"github.com/aidenappl/lattice-host/ps"
@@ -46,6 +47,9 @@ const usage = `lattice-host %s
 Usage:
   lattice-host join --api <url> --token <join token>   enrol this host (once, as an administrator)
   lattice-host service install [--account A --password P] [--no-start]
+                                                       also registers the SYSTEM maintenance task (below)
+  lattice-host service install-helper                  register (or repair) the LatticeHostMaint task for an
+                                                       existing LatticeHost service (as an administrator)
   lattice-host service uninstall|start|stop
   lattice-host run                                     run in the foreground (the service runs this)
   lattice-host collect --once --json [--only k,k]      run every collector once and print JSON
@@ -75,6 +79,9 @@ func main() {
 		err = cmdCollect(os.Args[2:])
 	case "image":
 		err = cmdImage(os.Args[2:])
+	case "maint-helper":
+		// Hidden: what the LatticeHostMaint task runs, as SYSTEM.
+		err = cmdMaintHelper()
 	case "version", "--version", "-v":
 		fmt.Println(env.Version)
 	case "help", "--help", "-h":
@@ -145,12 +152,32 @@ func cmdService(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := service.Install(exe, service.InstallOptions{Account: *account, Password: *password, NoStart: *noStart}); err != nil {
+		// Started only once the helper is registered, so the first
+		// host_capacity already reports maint_helper present.
+		if err := service.Install(exe, service.InstallOptions{Account: *account, Password: *password, NoStart: true}); err != nil {
 			return err
 		}
 		fmt.Println("Installed", service.Name)
-		return nil
+		if err := installHelper(*account); err != nil {
+			return fmt.Errorf("maintenance helper: %w (the service is installed; fix this and run lattice-host service install-helper)", err)
+		}
+		if *noStart {
+			return nil
+		}
+		return service.Start()
+	case "install-helper":
+		_, account, err := service.Config()
+		if err != nil {
+			return err
+		}
+		if account == `NT SERVICE\`+service.Name {
+			account = ""
+		}
+		return installHelper(account)
 	case "uninstall":
+		if err := maint.UninstallTask(); err != nil {
+			fmt.Fprintln(os.Stderr, "remove task", maint.TaskName+":", err)
+		}
 		return service.Uninstall()
 	case "start":
 		return service.Start()
@@ -158,6 +185,158 @@ func cmdService(args []string) error {
 		return service.Stop()
 	}
 	return fmt.Errorf("unknown service command %q", args[0])
+}
+
+// installHelper copies this binary (the one the administrator runs, never
+// the service's own exe, which the service account may write) to the
+// protected helper directory, registers LatticeHostMaint for the service's
+// account (empty: NT SERVICE\LatticeHost) and sets the maint directory's
+// ACL. LocalSystem (domain controllers) is already elevated and needs none.
+func installHelper(account string) error {
+	if maint.IsLocalSystem(account) {
+		fmt.Printf("%s runs as LocalSystem: no maintenance helper needed\n", service.Name)
+		return nil
+	}
+	sid, err := maint.AccountSID(account, service.Name)
+	if err != nil {
+		return err
+	}
+	sddl, err := maint.InstallTask(exePath(), env.Dir(), sid, env.Version)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Registered task %s: runs %q maint-helper (%s) as SYSTEM on demand; %s (%s) may run it but not change it\n  task DACL %s\n  requests in %s\n",
+		maint.TaskName, maint.HelperExe(), env.Version, orDefault(account, `NT SERVICE\`+service.Name), sid, sddl, maint.Dir(env.Dir()))
+	return nil
+}
+
+func orDefault(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+// cmdMaintHelper serves one request from the maint directory (APL-931).
+func cmdMaintHelper() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Hour)
+	defer cancel()
+	logf := helperLog()
+	res, err := maint.Serve(ctx, maint.Dir(env.Dir()), helperActions(),
+		func(t time.Duration) ps.Executor { return ps.PowerShell{Timeout: t} }, time.Now,
+		func() error { return maint.VerifyHelper(exePath(), env.Dir()) })
+	if err != nil {
+		logf("maint-helper: %v", err)
+		return err
+	}
+	logf("maint-helper: job %s action %s ok=%v code=%s %s (%s)", res.JobID, res.Action, res.OK, res.Code,
+		console.Redact(res.Error), res.FinishedAt.Sub(res.StartedAt).Round(time.Second))
+	return nil
+}
+
+// helperLog appends to logs\maint-helper.log (SYSTEM writes it; nothing
+// secret goes in).
+func helperLog() func(string, ...any) {
+	dir := filepath.Join(env.Dir(), "logs")
+	if os.MkdirAll(dir, 0o750) == nil {
+		path := filepath.Join(dir, "maint-helper.log")
+		if st, err := os.Stat(path); err == nil && st.Size() > 5<<20 {
+			_ = os.Rename(path, path+".1")
+		}
+		if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640); err == nil {
+			l := log.New(f, "", log.LstdFlags|log.LUTC)
+			return l.Printf
+		}
+	}
+	return log.Printf
+}
+
+// privileged is the runner for the steps that need an administrator:
+// in-process when this process is elevated, the SYSTEM helper when it is
+// present, in-process otherwise (where they fail as before; winops refuses
+// up front).
+func privileged(det *maint.Detector) maint.Runner {
+	actions := helperActions()
+	return maint.Router{
+		Mode:   det.Mode,
+		Local:  maint.Local{Actions: actions, Exec: func(t time.Duration) ps.Executor { return ps.PowerShell{Timeout: t} }},
+		Helper: maint.NewClient(env.Dir(), actions),
+	}
+}
+
+// actionHelperUpdate replaces the helper's protected copy with a release.
+const actionHelperUpdate = "helper_update"
+
+// helperActions is winops' table plus helper_update {version}: the helper,
+// as SYSTEM, downloads that release itself, checks it against the release's
+// own .sha256 and its version output, refuses a downgrade, and swaps its own
+// copy. The request only picks which genuine release; it carries no hash,
+// URL or path.
+func helperActions() map[string]maint.Action {
+	acts := winops.HelperActions()
+	acts[actionHelperUpdate] = maint.Action{
+		Timeout:  15 * time.Minute,
+		Validate: validateHelperUpdate,
+		Run: func(ctx context.Context, _ ps.Executor, p any) (json.RawMessage, error) {
+			return runHelperUpdate(ctx, exePath(), maint.HelperExe(), maint.HelperDir(), env.Version, p.(string), selfupdate.New(exePath(), env.Dir(), env.Version))
+		},
+	}
+	return acts
+}
+
+func validateHelperUpdate(raw json.RawMessage) (any, error) {
+	var p struct {
+		Version string `json:"version"`
+	}
+	if err := maint.Strict(raw, &p); err != nil {
+		return nil, err
+	}
+	if !selfupdate.ValidVersion(p.Version) {
+		return nil, errors.New("version must be vX.Y.Z")
+	}
+	return p.Version, nil
+}
+
+// runHelperUpdate runs only inside the helper (exe is the protected copy).
+func runHelperUpdate(ctx context.Context, exe, helperExe, helperDir, running, version string, up *selfupdate.Updater) (json.RawMessage, error) {
+	if helperExe == "" || !maint.SameFile(exe, helperExe) {
+		return nil, &maint.RefusedError{Reason: "helper_update runs only in the protected helper copy"}
+	}
+	updated, err := selfupdate.ReplaceWithRelease(ctx, up.HTTP, up.BaseURL, exe, running, version, up.RunVersion)
+	if err != nil {
+		return nil, err
+	}
+	if updated {
+		if err := maint.WriteHelperVersion(helperDir, version); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(map[string]any{"updated": updated, "from": running, "to": version})
+}
+
+// syncHelper brings the helper's copy to this agent's release after an
+// agent update (once per start, a minute in, so startup collection goes
+// first). The helper refuses downgrades, so a rolled-back agent leaves it.
+func syncHelper(ctx context.Context, det *maint.Detector, priv maint.Runner) {
+	if !selfupdate.ValidVersion(env.Version) || det.Mode() != maint.Present {
+		return
+	}
+	have := maint.ReadHelperVersion(maint.HelperDir())
+	if have == env.Version {
+		return
+	}
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(time.Minute):
+	}
+	var out map[string]any
+	ctx = maint.WithWait(maint.WithJobID(ctx, "agent-helper-update"), 15*time.Minute)
+	if err := priv.Do(ctx, actionHelperUpdate, map[string]string{"version": env.Version}, &out); err != nil {
+		log.Printf("maint helper: update %s -> %s failed: %v (re-run lattice-host service install-helper)", have, env.Version, err)
+		return
+	}
+	log.Printf("maint helper: %v", out)
 }
 
 func cmdRun() error {
@@ -194,11 +373,22 @@ func runAgent(ctx context.Context) error {
 		defer sampler.Close()
 	}
 	coll := collectors.New(ps.PowerShell{}, sampler, env.Dir())
-	log.Printf("lattice-host %s starting: api %s, writable modules %v", env.Version, cfg.APIURL, cfg.WritableModules)
+	det := maint.NewDetector()
+	priv := privileged(det)
+	coll.Search, coll.MaintHelper = priv, det.Mode
+	coll.MaintHelperVersion = func() string {
+		if det.Mode() != maint.Present {
+			return ""
+		}
+		return maint.ReadHelperVersion(maint.HelperDir())
+	}
+	go syncHelper(ctx, det, priv)
+	log.Printf("lattice-host %s starting: api %s, writable modules %v, maint helper %s", env.Version, cfg.APIURL, cfg.WritableModules, det.Mode())
 	a := agent.New(cfg, coll)
 	a.Writers = map[string]agent.Writer{}
 	// Windows maintenance (APL-931): each command only with its own module.
 	wo := winops.New(ps.PowerShell{Timeout: 3 * time.Hour})
+	wo.Priv, wo.Mode = priv, det.Mode
 	for _, cmd := range winops.Commands {
 		if cfg.Writable(protocol.CommandModule[cmd]) {
 			a.Writers[cmd] = wo.Handle
@@ -294,6 +484,8 @@ func collectOnce(ctx context.Context, cfg env.Config, want map[string]bool, w io
 		defer sampler.Close()
 	}
 	coll := collectors.New(ps.PowerShell{Timeout: 10 * time.Minute}, sampler, env.Dir())
+	det := maint.NewDetector()
+	coll.Search, coll.MaintHelper = privileged(det), det.Mode
 	out := map[string]any{"agent_version": env.Version, "collected_at": time.Now().UTC()}
 	errOf := func(err error) any { return map[string]string{"error": err.Error()} }
 	host, _ := os.Hostname()

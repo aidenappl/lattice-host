@@ -2,15 +2,9 @@ package winops
 
 // Parameters arrive as $p (ps.WithParams). Every script prints one JSON object.
 
-// scriptSearch lists pending software updates (same filter as host_updates).
-const scriptSearch = `
-$s = New-Object -ComObject Microsoft.Update.Session
-$r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
-@($r.Updates | ForEach-Object { [pscustomobject]@{ id = $_.Identity.UpdateID; title = $_.Title; input = [bool]$_.InstallationBehavior.CanRequestUserInput; eula = [bool]$_.EulaAccepted } }) | ConvertTo-Json -Compress
-`
-
-// scriptInstall downloads and installs exactly the ids in $p.ids. It never
-// reboots. EULAs are accepted only for the selected updates.
+// scriptInstall downloads and installs exactly the update ids (GUIDs) in
+// $p.ids. It never reboots. EULAs are accepted only for the selected
+// updates.
 const scriptInstall = `
 $s = New-Object -ComObject Microsoft.Update.Session
 $r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
@@ -44,7 +38,9 @@ if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) { '[]'; return }
 `
 
 // scriptReboot schedules a restart with a planned reason code (2:17,
-// planned OS hotfix), visible in the System event log.
+// planned OS hotfix), visible in the System event log. $p.reason is
+// printable ASCII without double quotes (checked in Go), so it stays one
+// argument to shutdown.exe.
 const scriptReboot = `
 & shutdown.exe /r /t $p.delay_s /d p:2:17 /c $p.reason
 if ($LASTEXITCODE -ne 0) { throw "shutdown.exe exited $LASTEXITCODE" }

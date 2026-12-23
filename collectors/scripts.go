@@ -145,31 +145,11 @@ $now = Get-Date
 } | ConvertTo-Json -Depth 6 -Compress
 `
 
-// scriptUpdates reads Windows Update through the WUA COM API (search and
-// history only: it never downloads or installs), the reboot-pending keys,
-// the licence and Defender.
+// scriptUpdates reads the reboot-pending keys, the licence and Defender.
+// None of it needs an administrator. The Windows Update search is
+// scriptUpdatesSearch, run separately because it does (APL-931).
 const scriptUpdates = `
-$r = [ordered]@{ check_ok = $false; check_error = $null; pending = @(); history = @() }
-try {
-  $session = New-Object -ComObject Microsoft.Update.Session
-  $searcher = $session.CreateUpdateSearcher()
-  $res = $searcher.Search("IsInstalled=0 and IsHidden=0")
-  $r.pending = @(foreach ($u in $res.Updates) {
-    [pscustomobject]@{ update_id = $u.Identity.UpdateID; kb = @($u.KBArticleIDs | ForEach-Object { "$_" }); title = $u.Title
-      categories = @($u.Categories | ForEach-Object { $_.Name }); severity = "$($u.MsrcSeverity)"; size_bytes = [int64]$u.MaxDownloadSize
-      released = if ($u.LastDeploymentChangeTime) { $u.LastDeploymentChangeTime.ToUniversalTime().ToString('o') } else { $null }
-      reboot_behavior = [int]$u.InstallationBehavior.RebootBehavior }
-  })
-  $n = $searcher.GetTotalHistoryCount()
-  if ($n -gt 0) {
-    $r.history = @(foreach ($h in $searcher.QueryHistory(0, [Math]::Min($n, 50))) {
-      if ($h.Operation -ne 1) { continue }
-      [pscustomobject]@{ update_id = $h.UpdateIdentity.UpdateID; title = $h.Title; result_code = [int]$h.ResultCode
-        hresult = [int64]$h.HResult; date = $h.Date.ToUniversalTime().ToString('o') }
-    })
-  }
-  $r.check_ok = $true
-} catch { $r.check_error = $_.Exception.Message }
+$r = [ordered]@{}
 $sm = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue
 $r.reboot = [pscustomobject]@{
   cbs = Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
@@ -188,5 +168,41 @@ try {
   $r.defender = [pscustomobject]@{ enabled = [bool]$d.AntivirusEnabled; definitions_version = $d.AntivirusSignatureVersion
     definitions_updated = $d.AntivirusSignatureLastUpdated.ToUniversalTime().ToString('o') }
 } catch { $r.defender = [pscustomobject]@{ error = $_.Exception.Message } }
+[pscustomobject]$r | ConvertTo-Json -Depth 6 -Compress
+`
+
+// scriptUpdatesSearch is the read-only Windows Update search (action
+// updates_search): every pending update (software and drivers, as
+// host_updates reports them) with its type and whether it can ask for user
+// input, plus the last 50 installs from the history. WUA refuses the search
+// to a non-admin token (0x80070005), so a non-elevated agent runs it through
+// the SYSTEM helper. A failed search still prints an object, check_ok false.
+// UpdatesSearchScript is scriptUpdatesSearch, for the maint helper's
+// updates_search action (winops.HelperActions).
+var UpdatesSearchScript = scriptUpdatesSearch
+
+const scriptUpdatesSearch = `
+$r = [ordered]@{ check_ok = $false; check_error = $null; pending = @(); history = @() }
+try {
+  $session = New-Object -ComObject Microsoft.Update.Session
+  $searcher = $session.CreateUpdateSearcher()
+  $res = $searcher.Search("IsInstalled=0 and IsHidden=0")
+  $r.pending = @(foreach ($u in $res.Updates) {
+    [pscustomobject]@{ update_id = $u.Identity.UpdateID; kb = @($u.KBArticleIDs | ForEach-Object { "$_" }); title = $u.Title
+      categories = @($u.Categories | ForEach-Object { $_.Name }); severity = "$($u.MsrcSeverity)"; size_bytes = [int64]$u.MaxDownloadSize
+      released = if ($u.LastDeploymentChangeTime) { $u.LastDeploymentChangeTime.ToUniversalTime().ToString('o') } else { $null }
+      reboot_behavior = [int]$u.InstallationBehavior.RebootBehavior; type = [int]$u.Type
+      input = [bool]$u.InstallationBehavior.CanRequestUserInput }
+  })
+  $n = $searcher.GetTotalHistoryCount()
+  if ($n -gt 0) {
+    $r.history = @(foreach ($h in $searcher.QueryHistory(0, [Math]::Min($n, 50))) {
+      if ($h.Operation -ne 1) { continue }
+      [pscustomobject]@{ update_id = $h.UpdateIdentity.UpdateID; title = $h.Title; result_code = [int]$h.ResultCode
+        hresult = [int64]$h.HResult; date = $h.Date.ToUniversalTime().ToString('o') }
+    })
+  }
+  $r.check_ok = $true
+} catch { $r.check_error = $_.Exception.Message }
 [pscustomobject]$r | ConvertTo-Json -Depth 6 -Compress
 `
