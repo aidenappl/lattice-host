@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,7 @@ import (
 	"github.com/aidenappl/lattice-host/client"
 	"github.com/aidenappl/lattice-host/collectors"
 	"github.com/aidenappl/lattice-host/console"
+	"github.com/aidenappl/lattice-host/diskconv"
 	"github.com/aidenappl/lattice-host/env"
 	"github.com/aidenappl/lattice-host/hyperv"
 	"github.com/aidenappl/lattice-host/imagestore"
@@ -32,6 +34,7 @@ import (
 	"github.com/aidenappl/lattice-host/protocol"
 	"github.com/aidenappl/lattice-host/ps"
 	"github.com/aidenappl/lattice-host/secret"
+	"github.com/aidenappl/lattice-host/seed"
 	"github.com/aidenappl/lattice-host/service"
 	"github.com/aidenappl/lattice-host/winops"
 )
@@ -47,6 +50,9 @@ Usage:
   lattice-host image import <file.vhdx> --name N [--os O] [--version V]
                                                        register a golden image (copied into the registry)
   lattice-host image list|verify [name]                show or re-hash registered images
+  lattice-host image convert <in.qcow2> --out F.vhd    qcow2 (Ubuntu cloud image) to a fixed VHD, for Convert-VHD
+  lattice-host image seed-iso --user-data F --meta-data F [--network-config F] --out seed.iso
+                                                       write a NoCloud CIDATA seed ISO
   lattice-host version
 `
 
@@ -303,7 +309,7 @@ func collectOnce(ctx context.Context, cfg env.Config, want map[string]bool, w io
 
 func cmdImage(args []string) error {
 	if len(args) == 0 {
-		return errors.New("image needs import, list or verify")
+		return errors.New("image needs import, list, verify, convert or seed-iso")
 	}
 	switch args[0] {
 	case "import":
@@ -339,6 +345,22 @@ func cmdImage(args []string) error {
 		b, _ := json.MarshalIndent(img, "", "  ")
 		fmt.Println(string(b))
 		return nil
+	case "convert":
+		fl := flag.NewFlagSet("image convert", flag.ExitOnError)
+		out := fl.String("out", "", "output .vhd")
+		rest := args[1:]
+		var files []string
+		if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+			files, rest = rest[:1], rest[1:]
+		}
+		_ = fl.Parse(rest)
+		files = append(files, fl.Args()...)
+		if len(files) != 1 || *out == "" {
+			return errors.New("usage: image convert <in.qcow2> --out F.vhd")
+		}
+		return diskconv.Qcow2ToVHD(files[0], *out)
+	case "seed-iso":
+		return cmdSeedISO(args[1:])
 	case "list":
 		b, _ := json.MarshalIndent(imagestore.List(env.Dir()), "", "  ")
 		fmt.Println(string(b))
@@ -361,4 +383,38 @@ func cmdImage(args []string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown image command %q", args[0])
+}
+
+// cmdSeedISO writes a NoCloud seed ISO (label CIDATA) from files, with the
+// same pure-Go writer vm_create uses (APL-928 golden-image build).
+func cmdSeedISO(args []string) error {
+	fl := flag.NewFlagSet("image seed-iso", flag.ContinueOnError)
+	ud := fl.String("user-data", "", "user-data file")
+	md := fl.String("meta-data", "", "meta-data file")
+	nc := fl.String("network-config", "", "network-config file (optional)")
+	out := fl.String("out", "", "output ISO")
+	if err := fl.Parse(args); err != nil {
+		return err
+	}
+	if *ud == "" || *md == "" || *out == "" {
+		return errors.New("usage: image seed-iso --user-data F --meta-data F [--network-config F] --out seed.iso")
+	}
+	var f seed.Files
+	var err error
+	if f.UserData, err = os.ReadFile(*ud); err != nil {
+		return err
+	}
+	if f.MetaData, err = os.ReadFile(*md); err != nil {
+		return err
+	}
+	if *nc != "" {
+		if f.NetworkConfig, err = os.ReadFile(*nc); err != nil {
+			return err
+		}
+	}
+	var buf bytes.Buffer
+	if err := seed.WriteISO(&buf, f, time.Now()); err != nil {
+		return err
+	}
+	return os.WriteFile(*out, buf.Bytes(), 0o644)
 }

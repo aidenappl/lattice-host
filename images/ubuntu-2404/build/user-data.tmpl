@@ -1,0 +1,46 @@
+#cloud-config
+# Golden-image BUILD seed (APL-928), used once by build.ps1 on Ubuntu's own
+# cloud image; worker VMs get cloud-init/user-data.tmpl instead. build.ps1
+# fills each double-brace placeholder with a JSON-encoded string.
+#
+# No users, no SSH, no network config beyond the image's DHCP default: the VM
+# provisions itself, reports on COM1 (/dev/ttyS0 -> the host's named pipe) and
+# powers off. build.ps1 decides success from the console markers
+# LATTICE_BUILD_OK / LATTICE_BUILD_FAILED <step>.
+users: []
+ssh_pwauth: false
+disable_root: true
+package_update: false
+package_upgrade: false
+
+write_files:
+  - path: /root/provision.sh
+    permissions: "0700"
+    encoding: b64
+    content: {{provision_b64}}
+  - path: /root/cleanup.sh
+    permissions: "0700"
+    encoding: b64
+    content: {{cleanup_b64}}
+  - path: /root/build.sh
+    permissions: "0700"
+    content: |
+      #!/bin/bash
+      # $1 runner ref, $2 image version. Every outcome ends in poweroff.
+      out=/dev/ttyS0
+      say() { echo "$*" > "$out"; }
+      say "lattice build: provisioning (runner $1, image $2)"
+      if ! RUNNER_REF="$1" IMAGE_VERSION="$2" bash /root/provision.sh > "$out" 2>&1; then
+        say "LATTICE_BUILD_FAILED provision"
+      elif ! bash /root/cleanup.sh > "$out" 2>&1; then
+        say "LATTICE_BUILD_FAILED cleanup"
+      else
+        rm -f /root/provision.sh /root/cleanup.sh /root/build.sh
+        sync
+        say "LATTICE_BUILD_OK"
+      fi
+      sync
+      poweroff
+
+runcmd:
+  - [bash, /root/build.sh, {{runner_ref}}, {{image_version}}]

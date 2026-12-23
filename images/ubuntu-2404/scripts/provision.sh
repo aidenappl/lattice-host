@@ -1,5 +1,6 @@
 #!/bin/bash
-# Bakes a Lattice worker: Docker, lattice-runner (installed, NOT enrolled),
+# Bakes a Lattice worker on Ubuntu's cloud image (run as root by build.sh,
+# from build/user-data.tmpl; nothing here assumes a build user or SSH): Docker, lattice-runner (installed, NOT enrolled),
 # Hyper-V guest services (KVP reports the guest IP to the host), cloud-init
 # with the NoCloud datasource only, serial console on ttyS0, growpart.
 set -euo pipefail
@@ -75,8 +76,9 @@ UNIT
 systemctl daemon-reload
 
 # cloud-init: NoCloud only (the CIDATA ISO), no network metadata probes,
-# which is what keeps first boot fast.
-cat > /etc/cloud/cloud.cfg.d/90-lattice.cfg <<'CFG'
+# which is what keeps first boot fast. 99- so it wins over the cloud image's
+# own 90_dpkg.cfg datasource list.
+cat > /etc/cloud/cloud.cfg.d/99-lattice.cfg <<'CFG'
 datasource_list: [ NoCloud, None ]
 datasource:
   NoCloud:
