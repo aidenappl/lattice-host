@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 // Name is the service name; DisplayName what services.msc shows.
@@ -30,3 +31,18 @@ type InstallOptions struct {
 
 // RunFunc is the agent's main loop; it returns when ctx ends.
 type RunFunc func(ctx context.Context) error
+
+// ExeOf is the executable of a service command line ("C:\x y\a.exe" run).
+func ExeOf(cmdline string) string {
+	cmdline = strings.TrimSpace(cmdline)
+	if strings.HasPrefix(cmdline, `"`) {
+		if i := strings.Index(cmdline[1:], `"`); i >= 0 {
+			return cmdline[1 : i+1]
+		}
+		return strings.Trim(cmdline, `"`)
+	}
+	if i := strings.IndexByte(cmdline, ' '); i >= 0 {
+		return cmdline[:i]
+	}
+	return cmdline
+}

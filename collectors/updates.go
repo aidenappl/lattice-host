@@ -11,11 +11,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aidenappl/lattice-host/maint"
 	"github.com/aidenappl/lattice-host/protocol"
 	"github.com/aidenappl/lattice-host/ps"
 )
 
-type updatesRaw struct {
+// searchRaw is scriptUpdatesSearch's output.
+type searchRaw struct {
 	CheckOK    bool    `json:"check_ok"`
 	CheckError *string `json:"check_error"`
 	Pending    ps.List[struct {
@@ -35,6 +37,11 @@ type updatesRaw struct {
 		HResult    int64  `json:"hresult"`
 		Date       string `json:"date"`
 	}] `json:"history"`
+}
+
+// updatesRaw is the search plus scriptUpdates' output.
+type updatesRaw struct {
+	searchRaw
 	Reboot struct {
 		CBS        bool `json:"cbs"`
 		WU         bool `json:"wu"`
@@ -86,6 +93,7 @@ func (c *Collector) Updates(ctx context.Context) (protocol.Updates, error) {
 	if err := c.PS.JSON(ctx, "updates", scriptUpdates, &raw); err != nil {
 		return protocol.Updates{}, err
 	}
+	raw.searchRaw = c.search(ctx)
 	st := c.loadState()
 	u := BuildUpdates(raw, st.RebootPendingSince, c.now())
 	if !equalTime(u.RebootPendingSince, st.RebootPendingSince) {
@@ -93,6 +101,28 @@ func (c *Collector) Updates(ctx context.Context) (protocol.Updates, error) {
 		c.saveState(st)
 	}
 	return u, nil
+}
+
+// search runs the Windows Update search; a failure becomes check_ok false
+// with the reason (the helper being busy with a maintenance command, or the
+// agent lacking both elevation and the helper).
+func (c *Collector) search(ctx context.Context) searchRaw {
+	var s searchRaw
+	var err error
+	if c.Search != nil {
+		err = c.Search.Do(maint.WithJobID(ctx, "collector-updates"), "updates_search", nil, &s)
+	} else {
+		err = c.PS.JSON(ctx, "updates_search", scriptUpdatesSearch, &s)
+	}
+	if err == nil {
+		if !s.CheckOK && s.CheckError != nil && c.MaintHelper != nil && c.MaintHelper() == maint.Missing {
+			msg := *s.CheckError + " (the agent is not elevated and the " + maint.TaskName + " task is missing: run lattice-host service install-helper)"
+			s.CheckError = &msg
+		}
+		return s
+	}
+	msg := err.Error()
+	return searchRaw{CheckError: &msg}
 }
 
 func equalTime(a, b *time.Time) bool {
