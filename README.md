@@ -46,6 +46,8 @@ lattice-host.exe collect --once --json   # check every collector
 
 The service account needs **Hyper-V Administrators**, **Performance Monitor Users** and **Event Log Readers**; see AGENTS.md, "Service account and rights". It is not an administrator, so the steps that need one (searching and installing Windows updates, rearming the licence, scheduling a reboot) go to the `LatticeHostMaint` scheduled task, which runs one fixed action as SYSTEM per request. On a host whose service was installed before the task existed, run `lattice-host.exe service install-helper` once as an administrator. Lattice shows whether it is there (`maint_helper` on the server).
 
+Threat model: a compromised agent can only *request* those fixed, strictly validated actions. It cannot change what runs as SYSTEM: the task runs a separate copy of the binary in `C:\Program Files\Lattice Host Maint`, which only SYSTEM and Administrators can write (the service's own exe is writable by the service account so it can update itself, so the task never runs it), the helper checks its location and ACLs before every request, and it updates its copy only to a newer release it downloads and verifies itself.
+
 ## Development
 
 | Command | What it does |
