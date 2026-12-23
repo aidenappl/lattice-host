@@ -34,6 +34,7 @@ const (
 	MsgLicenceRearm   = "licence_rearm"
 	MsgHostReboot     = "host_reboot"
 	MsgHostUpdate     = "host_update"
+	MsgImageBuild     = "image_build"
 	MsgConnected      = "connected"
 )
 
@@ -45,6 +46,7 @@ const (
 	ModuleWindowsLicence = "windows.licence"
 	ModuleWindowsReboot  = "windows.reboot"
 	ModuleAgentUpdate    = "agent.update"
+	ModuleImagesBuild    = "images.build"
 )
 
 // CommandModule maps a write command to the module that must be writable.
@@ -60,6 +62,7 @@ var CommandModule = map[string]string{
 	MsgLicenceRearm:   ModuleWindowsLicence,
 	MsgHostReboot:     ModuleWindowsReboot,
 	MsgHostUpdate:     ModuleAgentUpdate,
+	MsgImageBuild:     ModuleImagesBuild,
 }
 
 // Job statuses and the refusal error.
@@ -80,7 +83,7 @@ const (
 )
 
 // Capabilities a read-only host reports.
-var Capabilities = []string{"core", "metrics", "health", "windows.updates", "hyperv", "agent.update"}
+var Capabilities = []string{"core", "metrics", "health", "windows.updates", "hyperv", "agent.update", "images.build"}
 
 // Envelope is what the host sends (same shape as the worker socket).
 type Envelope struct {
@@ -620,4 +623,26 @@ const (
 	StepVerifying   = "verifying"
 	StepSwapping    = "swapping"
 	StepRestarting  = "restarting"
+)
+
+// --- Golden-image build (APL-928, module images.build).
+
+// ImageBuild is image_build: rebuild a golden image on this host from
+// Ubuntu's cloud image (the embedded build.ps1) and register it. Image is
+// "ubuntu-2404" (the only one); RunnerRef "latest" (default) or vX.Y.Z.
+// Progress is host_job_status running, step "build", detail {minutes,
+// state, line} at most every 15 s; succeeded carries {image, version,
+// build_dir}; failed (image_build_failed) carries {message, console: the
+// last 40 build-VM console lines, redacted}. One build or maintenance
+// command at a time (vm_busy).
+type ImageBuild struct {
+	JobID     string `json:"job_id"`
+	Image     string `json:"image"`
+	RunnerRef string `json:"runner_ref,omitempty"`
+}
+
+// image_build step and error.
+const (
+	StepBuild           = "build"
+	ErrImageBuildFailed = "image_build_failed"
 )

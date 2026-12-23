@@ -1,7 +1,7 @@
-// Package images holds the golden-image build (build.ps1, build seed, scripts)
-// and the worker cloud-init seed templates;
-// this test checks the seed contract lattice-api fills (AGENTS.md).
 package images
+
+// These tests check the seed contract lattice-api fills (AGENTS.md) and the
+// image build files.
 
 import (
 	"encoding/base64"
