@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -37,16 +38,56 @@ func Install(exe string, o InstallOptions) error {
 		return err
 	}
 	defer s.Close()
-	_ = s.SetRecoveryActions([]mgr.RecoveryAction{
-		{Type: mgr.ServiceRestart, Delay: 10 * time.Second},
-		{Type: mgr.ServiceRestart, Delay: 30 * time.Second},
-		{Type: mgr.ServiceRestart, Delay: 60 * time.Second},
-	}, 86400)
+	// host_update (APL-1024) restarts through these: after swapping the
+	// binary the agent exits and the SCM starts the new one. They also
+	// apply to a non-zero exit, not just a crash.
+	if err := s.SetRecoveryActions(RecoveryActions(), 86400); err != nil {
+		return fmt.Errorf("set recovery actions: %w", err)
+	}
+	if err := s.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
+		return fmt.Errorf("set recovery on non-crash failures: %w", err)
+	}
 	_ = eventlog.InstallAsEventCreate(Name, eventlog.Error|eventlog.Warning|eventlog.Info)
 	if o.NoStart {
 		return nil
 	}
 	return s.Start()
+}
+
+// RecoveryActions restart the service 10 s, 30 s, then 60 s after each
+// failure (the counter resets after a day).
+func RecoveryActions() []mgr.RecoveryAction {
+	return []mgr.RecoveryAction{
+		{Type: mgr.ServiceRestart, Delay: 10 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 30 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 60 * time.Second},
+	}
+}
+
+// RestartArmed checks, with query rights only (the service account has no
+// more), that the service restarts after a failure: host_update relies on
+// it to start the new binary.
+func RestartArmed() error {
+	h, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return fmt.Errorf("open SCM: %w", err)
+	}
+	defer windows.CloseServiceHandle(h)
+	name, _ := windows.UTF16PtrFromString(Name)
+	sh, err := windows.OpenService(h, name, windows.SERVICE_QUERY_CONFIG)
+	if err != nil {
+		return fmt.Errorf("open service: %w", err)
+	}
+	s := &mgr.Service{Name: Name, Handle: sh}
+	defer s.Close()
+	acts, err := s.RecoveryActions()
+	if err != nil {
+		return err
+	}
+	if len(acts) == 0 || acts[0].Type != mgr.ServiceRestart {
+		return fmt.Errorf("no restart recovery action")
+	}
+	return nil
 }
 
 // Uninstall stops and removes the service.

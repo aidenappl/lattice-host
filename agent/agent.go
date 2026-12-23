@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aidenappl/lattice-host/client"
@@ -49,7 +50,29 @@ type Agent struct {
 	ConsoleSync func(ids []int64)
 
 	runCtx context.Context
+
+	// jobs counts write commands in flight (host_update refuses while
+	// anything else runs).
+	jobs atomic.Int32
+	// OnConnected runs when the API sends `connected` on a socket, after
+	// this connection's registration went out.
+	OnConnected func(Sender)
+	attached    Sender
 }
+
+// IDs are the envelope ids of the command a Writer runs.
+type IDs struct{ CommandID, RequestID, TraceID string }
+
+type idsKey struct{}
+
+// EnvelopeIDs returns the ids of the command a Writer's ctx belongs to.
+func EnvelopeIDs(ctx context.Context) IDs {
+	v, _ := ctx.Value(idsKey{}).(IDs)
+	return v
+}
+
+// JobsInFlight is the number of write commands running now.
+func (a *Agent) JobsInFlight() int { return int(a.jobs.Load()) }
 
 // Writer runs one write command, reporting host_job_status as it goes.
 type Writer func(ctx context.Context, kind string, payload json.RawMessage, report func(protocol.JobStatus))
@@ -242,6 +265,24 @@ func (a *Agent) attach(c Sender) {
 			_ = c.Send(protocol.Envelope{Type: k, Payload: v})
 		}
 	}
+	a.mu.Lock()
+	a.attached = c
+	a.mu.Unlock()
+}
+
+// afterRegistration runs OnConnected once c's registration has gone out
+// (the API's hello can arrive before OnConnect finishes), for up to 30 s.
+func (a *Agent) afterRegistration(c Sender) {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		a.mu.Lock()
+		ok := a.attached == c
+		a.mu.Unlock()
+		if ok {
+			a.OnConnected(c)
+			return
+		}
+	}
+	a.Logf("connected: registration did not go out within 30s")
 }
 
 // OnMessage handles commands from the API. host_refresh is the only read
@@ -254,7 +295,12 @@ func (a *Agent) OnMessage(_ context.Context, c *client.Conn, m protocol.Incoming
 
 func (a *Agent) handle(c Sender, m protocol.Incoming) {
 	switch m.Type {
-	case protocol.MsgConnected, "":
+	case protocol.MsgConnected:
+		if a.OnConnected != nil {
+			go a.afterRegistration(c)
+		}
+		return
+	case "":
 		return
 	case protocol.MsgHostRefresh:
 		var r protocol.Refresh
@@ -275,7 +321,12 @@ func (a *Agent) handle(c Sender, m protocol.Incoming) {
 				_ = out.Send(protocol.Envelope{Type: protocol.MsgHostJobStatus, CommandID: m.CommandID, RequestID: m.RequestID,
 					TraceID: m.TraceID, Status: st.Status, Payload: st})
 			}
-			go w(a.ctx(), m.Type, m.Payload, report)
+			a.jobs.Add(1)
+			go func() {
+				defer a.jobs.Add(-1)
+				ctx := context.WithValue(a.ctx(), idsKey{}, IDs{CommandID: m.CommandID, RequestID: m.RequestID, TraceID: m.TraceID})
+				w(ctx, m.Type, m.Payload, report)
+			}()
 			return
 		}
 	}

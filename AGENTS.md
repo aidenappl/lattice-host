@@ -5,7 +5,7 @@
 `lattice-host` is the Lattice agent for **Windows Server / Hyper-V parent hosts** (Nexus project APL-921, phase 1 = APL-922). It runs as a Windows service, dials **out** to lattice-api over a WebSocket (`GET /ws/host`), and reports the host's inventory, metrics, health, Windows Update state and Hyper-V capacity. Lattice shows these on its **Servers** pages.
 
 What it owns: collecting and shipping host data, the `lattice-host` CLI (join, service, run, collect) and its release binary.
-What it does **not** own: anything Docker (`lattice-runner` runs inside the Linux VMs), the server-side protocol handling and storage (`lattice-api`, `socket/host_protocol.go`), and the install script (`lattice-api` `/install/host`).
+What it does **not** own: anything Docker (`lattice-runner` runs inside the Linux VMs), the server-side protocol handling and storage (`lattice-api`, `socket/host_protocol.go`), and the install script: `lattice-api` owns `install/host.ps1` (served at `/install/host`); change it there, never here. Installs and re-installs go through it; routine upgrades go through `host_update` below.
 
 **Read-only by default.** Out of the box it never changes the host. Write commands are refused with `host_job_status` failed `module_not_writable` unless their module is listed in `writable_modules` in `host.yaml`, which is empty by default and changed only by an operator on the host:
 
@@ -15,6 +15,7 @@ What it does **not** own: anything Docker (`lattice-runner` runs inside the Linu
 | `windows.updates` | `updates_install` | built (APL-931) |
 | `windows.licence` | `licence_rearm` | built (APL-931) |
 | `windows.reboot` | `host_reboot` | built (APL-931) |
+| `agent.update` | `host_update` | built (APL-1024) |
 
 There is no arbitrary-command endpoint, and there never will be.
 
@@ -48,7 +49,8 @@ collectors/        capacity, metrics, inventory, health, updates; PowerShell scr
 ps/                Executor interface, the real PowerShell executor, Fake, List[T] for PS's array quirk
 pdh/               Sampler interface; native PDH on Windows, a stub elsewhere, Fake for tests
 secret/            host token storage: DPAPI (machine scope) on Windows, a 0600 file elsewhere
-service/           Windows service install/run; stubs off Windows
+service/           Windows service install/run (restart-on-failure recovery actions), RestartArmed; stubs off Windows
+selfupdate/        agent.update: host_update (download, verify, swap, restart via SCM recovery), pending-update marker, rollback
 .github/workflows/ pr.yml (checks), release.yml (patch release on every push to main)
 ```
 
@@ -182,6 +184,15 @@ The "runner join" is the user-data `runcmd`: write `/opt/lattice-runner/.env` (m
 - **`licence_rearm`** (`windows.licence`) `{job_id}`: refused with `licence_not_eval` unless the licence name/description says evaluation, `no_rearms_left` at zero; then `SoftwareLicensingService.ReArmWindows` (step `rearm`). Takes effect after a reboot; verify the new expiry in the next `host_updates.licence`.
 - **`host_reboot`** (`windows.reboot`) `{job_id, reason, delay_s? (default 30, max 600), allow_running_vms?}`: refused with `vms_running` (detail lists them) while any `lattice-vm:` VM is not Off, unless `allow_running_vms`. Schedules `shutdown.exe /r /d p:2:17` with the comment `Lattice: <reason>` (System event log) and reports succeeded once scheduled; the agent reconnecting after boot is the verification.
 
+**Self-update (`selfupdate/`, module `agent.update`, APL-1024).** `host_update {job_id, version, allow_downgrade?}` replaces the agent with a published release and restarts it; every host upgrades from Lattice instead of an agent-ssh session each.
+
+- **Checks first, binary untouched:** `version` must match `^v\d+\.\d+\.\d+$` (`bad_request`); the same version succeeds at once with `detail.noop`; an older one fails `downgrade_refused` unless `allow_downgrade` (a `dev` build may go anywhere). Refused with `vm_busy` while any other write command is in flight or another update runs, `not_a_service` when not started by the SCM, `restart_not_armed` when the service has no restart recovery action, `install_dir_not_writable` when the service account cannot write next to the exe.
+- **`downloading`:** `lattice-host_windows_amd64.exe` and `.sha256` from `https://github.com/aidenappl/lattice-host/releases/download/<version>/` (release assets, no GitHub API, like `install/host.ps1`), staged as `lattice-host.new.exe` beside the exe. **`verifying`:** SHA-256 against the `.sha256` (`checksum_mismatch`) and `lattice-host.new.exe version` must print exactly `version` (`version_mismatch`); on either the staged file is deleted and nothing else changes.
+- **`swapping`:** writes `update-pending.json` (job id, envelope ids, from, to, swapped_at), renames the running exe to `lattice-host.exe.old` (Windows allows renaming a running image), moves the new one into place (undone if that fails: `swap_failed`). **`restarting`:** reported, then the process exits abruptly.
+- **Restart mechanism: SCM recovery, not a helper process.** `service install` sets restart-on-failure (10 s, 30 s, then 60 s; counter reset daily) and recovery on non-crash failures. An abrupt exit is a failure, so the SCM starts the new binary from the same path. Older installs already have the restart actions; `host_update` checks them (`RestartArmed`) before touching anything.
+- **The new process settles it**, first thing in `run`: each start counts against the marker. Connected (the API's `connected`, after registration) within **5 min of the swap** → it reports `succeeded` (step `restarting`, `detail.version`, `from_version`, `starts`) and deletes the marker. A third start (two crashes) or the deadline → it renames itself to `.failed`, puts `.old` back, marks the marker `rolled_back` and exits; the SCM starts the old binary, which reports `failed` `update_rolled_back` with the reason. A marker still `pending` on the old version reports `update_interrupted`. `.old` is kept until the next update (manual rollback: stop the service, swap the files back).
+- **Needs** the service account to have modify on the install dir (`C:\Program Files\Lattice Host`): LocalSystem (domain controllers) does; `NT SERVICE\LatticeHost` needs `install/host.ps1` to grant it (lattice-api).
+
 **Files on the host** (`C:\ProgramData\Lattice`, `LATTICE_HOST_DIR` overrides): `host.yaml`, `host-token.bin`, `state.json`, `logs\lattice-host.log` (rolled at 10 MB), `images\<name>\manifest.json` + `<name>-<version>.vhdx` (golden images), `jobs\vm-<id>.json` (create journals).
 
 ### Service account and rights
@@ -191,7 +202,7 @@ The "runner join" is the user-data `runcmd`: write `/opt/lattice-runner/.env` (m
 - **Hyper-V Administrators**: `Get-VM` (and, with `hyperv` writable, creating and changing VMs), `Get-VHD`, `Get-VMSwitch`, `Get-VMHost`, checkpoints, integration services
 - **Performance Monitor Users**: PDH counters, including the Hyper-V ones
 - **Event Log Readers**: the WHEA, Kernel-Power and disk events
-- Read access to `C:\ProgramData\Lattice` and write access to its `logs`, `jobs`, `state.json` and `images`; with `hyperv` writable, modify on the VM storage path (the host's VirtualHardDiskPath or the `storage_path` the API sends) (the installer sets the ACL: SYSTEM and Administrators full, the service account modify)
+- Read access to `C:\ProgramData\Lattice` and write access to its `logs`, `jobs`, `state.json`, `images` and `update-pending.json`; with `agent.update` writable, modify on the install dir (`C:\Program Files\Lattice Host`); with `hyperv` writable, modify on the VM storage path (the host's VirtualHardDiskPath or the `storage_path` the API sends) (the installer sets the ACL: SYSTEM and Administrators full, the service account modify)
 
 Not granted, so these report `unknown` or a fallback when run by the service: `vssadmin` (Administrators only) → `vss.writers` unknown; `Get-BitLockerVolume` → `bitlocker: unknown`; `Get-StorageReliabilityCounter` may need Administrators on some drivers → `disk.reliability` unknown. Run `collect --once --json` as an administrator to see everything. Never run the service as LocalSystem or as a domain admin.
 
@@ -204,7 +215,7 @@ Not granted, so these report `unknown` or a fallback when run by the service: `v
 
 ## Operations
 
-- **Deploy:** every push to `main` that touches code runs `release.yml`: tests, then the next patch tag (`[release-minor]` / `[release-major]` in a commit message, or a manual run, bump further), a Windows build with the version stamped in, and a GitHub release with both assets. Hosts pick it up when the installer is re-run (an in-place upgrade command arrives with a later phase).
+- **Deploy:** every push to `main` that touches code runs `release.yml`: tests, then the next patch tag (`[release-minor]` / `[release-major]` in a commit message, or a manual run, bump further), a Windows build with the version stamped in, and a GitHub release with both assets. Hosts upgrade in place with `host_update` (module `agent.update`), or by re-running the installer.
 - **Where it runs:** the Hyper-V hosts Sterling and Waterfall (Windows Server 2022), reached for operations through agent-ssh (`/use hyperv`).
 - **Logs:** `C:\ProgramData\Lattice\logs\lattice-host.log`; the Windows event source `LatticeHost` is registered for service events. Server-side, Lattice records host connects and payloads.
 - **Common failures:** `join refused (401)`: the join token is used or older than 30 min; mint a new one. `socket closed: dial: … (HTTP 401)`: the host token was revoked; re-join. A collector error in the log (`capacity: Get-VM …access denied`): the service account is missing a group above. Metrics all zero: PDH failed to open (log says `pdh:`) or only one sample has been taken.
@@ -220,7 +231,8 @@ Not granted, so these report `unknown` or a fallback when run by the service: `v
 - Plain `http://` api_url is refused unless the host is localhost/127.0.0.1/::1: join and host tokens never cross the network unencrypted.
 - Never log the host token or join token. Never print `host-token.bin`.
 - Keep `protocol/` identical to lattice-api's `socket/host_protocol.go`; coordinate before changing either.
-- Keep the release asset names; `/install/host` depends on them.
+- Keep the release asset names; `/install/host` and `host_update` depend on them.
+- `host_update` installs only a release of this repo, verified by its `.sha256` and its own `version` output; never add a URL or binary path to the payload.
 - Stay inside the CPU/memory budget: don't add PowerShell to the 15 s metrics path.
 
 ### Nexus

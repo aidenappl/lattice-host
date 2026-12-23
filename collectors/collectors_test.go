@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -163,7 +164,7 @@ func TestInventory(t *testing.T) {
 		t.Errorf("os/hyperv = %+v %+v", inv.OS, inv.HyperV)
 	}
 	reg := Registration(inv, "STERLING", "v0.1.0", nil)
-	if reg.OSFamily != "windows" || reg.Build != "20348" || reg.WritableModules == nil || len(reg.Capabilities) != 5 {
+	if reg.OSFamily != "windows" || reg.Build != "20348" || reg.WritableModules == nil || !slices.Contains(reg.Capabilities, "agent.update") || len(reg.Capabilities) != 6 {
 		t.Errorf("registration = %+v", reg)
 	}
 
