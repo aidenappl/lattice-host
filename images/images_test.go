@@ -193,6 +193,11 @@ func TestBuildUserData(t *testing.T) {
 			t.Errorf("build.sh lacks %q", must)
 		}
 	}
+	// serial-getty@ttyS0 hangs the port up when it starts; a script holding
+	// ttyS0 open as its stdout then dies with EIO (the first real build did).
+	if regexp.MustCompile(`(provision|cleanup)\.sh[^\n]*>\s*"?(/dev/ttyS0|\$out)`).MatchString(build) {
+		t.Error("build.sh must not run provision/cleanup with stdout on /dev/ttyS0: log to /run and reopen the port per line")
+	}
 	if fmt.Sprint(doc.Runcmd) != "[[bash /root/build.sh latest 2026.12.22]]" {
 		t.Errorf("runcmd = %v", doc.Runcmd)
 	}

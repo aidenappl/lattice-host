@@ -27,14 +27,25 @@ write_files:
     content: |
       #!/bin/bash
       # $1 runner ref, $2 image version. Every outcome ends in poweroff.
-      out=/dev/ttyS0
-      say() { echo "$*" > "$out"; }
+      #
+      # Never hold /dev/ttyS0 open: when serial-getty@ttyS0 starts it hangs up
+      # the port (vhangup), and a process writing to an open ttyS0 then gets
+      # EIO/SIGHUP. That killed apt mid-provision on the first real build. So
+      # the scripts log to /run (tmpfs: never part of the image) and every
+      # console write reopens the port.
+      log=/run/lattice-build.log
+      say() { for _ in 1 2 3; do echo "$*" > /dev/ttyS0 2>/dev/null && return; sleep 1; done; }
+      tail_to_console() { tail -n "$1" "$log" 2>/dev/null | while IFS= read -r l; do say "  $l"; done; }
+      : > "$log"
+      ( while sleep 30; do say "lattice build: $(tail -n 1 "$log" 2>/dev/null | tr -cd '[:print:]' | cut -c1-160)"; done ) &
+      ticker=$!
       say "lattice build: provisioning (runner $1, image $2)"
-      if ! RUNNER_REF="$1" IMAGE_VERSION="$2" bash /root/provision.sh > "$out" 2>&1; then
-        say "LATTICE_BUILD_FAILED provision"
-      elif ! bash /root/cleanup.sh > "$out" 2>&1; then
-        say "LATTICE_BUILD_FAILED cleanup"
+      if ! RUNNER_REF="$1" IMAGE_VERSION="$2" bash /root/provision.sh >> "$log" 2>&1; then
+        kill "$ticker" 2>/dev/null; tail_to_console 60; say "LATTICE_BUILD_FAILED provision"
+      elif ! bash /root/cleanup.sh >> "$log" 2>&1; then
+        kill "$ticker" 2>/dev/null; tail_to_console 60; say "LATTICE_BUILD_FAILED cleanup"
       else
+        kill "$ticker" 2>/dev/null
         rm -f /root/provision.sh /root/cleanup.sh /root/build.sh
         sync
         say "LATTICE_BUILD_OK"
