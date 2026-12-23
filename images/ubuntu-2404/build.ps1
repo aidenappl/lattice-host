@@ -23,7 +23,7 @@ $utf8 = New-Object Text.UTF8Encoding $false
 function Say([string]$m) { Write-Host ('[{0:HH:mm:ss}] {1}' -f (Get-Date), $m) }
 function LH { & $script:lh @args; if ($LASTEXITCODE -ne 0) { throw "lattice-host $($args[0]) $($args[1]) failed ($LASTEXITCODE)" } }
 function ReadLF([string]$p) { [IO.File]::ReadAllText($p) -replace "`r`n", "`n" }   # a CRLF checkout must not reach bash
-function Clean([string]$l) { ($l -replace "\x1b\[[0-9;?]*[A-Za-z]", '' -replace "`r", '').Trim() }
+function StripConsole([string]$l) { ($l -replace "\x1b\[[0-9;?]*[A-Za-z]", '' -replace "`r", '').Trim() }
 
 if ($RunnerRef -notmatch '^(latest|v\d+\.\d+\.\d+)$') { throw "-RunnerRef must be latest or vX.Y.Z" }
 $lh = (Get-Command lattice-host.exe -ErrorAction SilentlyContinue).Source
@@ -110,7 +110,7 @@ try {
     if ($state -eq 'Off') { break }
     if ($mins -ge $TimeoutMinutes) { Say "timed out after $TimeoutMinutes min"; break }
     if ($mins -ge $next) {
-      $last = if (Test-Path $log) { Clean ((Get-Content $log -Tail 1 -Encoding UTF8) -join '') } else { '(no console output yet)' }
+      $last = if (Test-Path $log) { StripConsole ((Get-Content $log -Tail 1 -Encoding UTF8) -join '') } else { '(no console output yet)' }
       Say ('{0,2} min  {1,-8} {2}' -f $next, $state, $last)
       $next++
     }
@@ -128,7 +128,7 @@ try {
 
 if (-not $ok) {
   Say 'build FAILED; last 40 console lines:'
-  if (Test-Path $log) { Get-Content $log -Tail 40 -Encoding UTF8 | ForEach-Object { Write-Host (Clean $_) } }
+  if (Test-Path $log) { Get-Content $log -Tail 40 -Encoding UTF8 | ForEach-Object { Write-Host (StripConsole $_) } }
   Remove-Item -Force -ErrorAction SilentlyContinue $vhdx, "$dir\seed.iso"
   Say "console log kept at $log"
   exit 1
