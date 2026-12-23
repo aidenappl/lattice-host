@@ -6,6 +6,7 @@ func Install(string, InstallOptions) error { return ErrUnsupported }
 func Uninstall() error                     { return ErrUnsupported }
 func Start() error                         { return ErrUnsupported }
 func Stop() error                          { return ErrUnsupported }
+func RestartArmed() error                  { return ErrUnsupported }
 
 // IsService is always false off Windows.
 func IsService() bool { return false }

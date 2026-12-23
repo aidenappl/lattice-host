@@ -35,6 +35,7 @@ import (
 	"github.com/aidenappl/lattice-host/ps"
 	"github.com/aidenappl/lattice-host/secret"
 	"github.com/aidenappl/lattice-host/seed"
+	"github.com/aidenappl/lattice-host/selfupdate"
 	"github.com/aidenappl/lattice-host/service"
 	"github.com/aidenappl/lattice-host/winops"
 )
@@ -169,6 +170,10 @@ func cmdRun() error {
 }
 
 func runAgent(ctx context.Context) error {
+	// A pending self-update is settled before anything else can crash
+	// (APL-1024): count this start, roll back, or arm the 5 min deadline.
+	up := newUpdater()
+	up.Startup(time.Now().UTC())
 	cfg, err := env.Load(env.ConfigPath())
 	if err != nil {
 		return fmt.Errorf("config: %w (run lattice-host join first)", err)
@@ -207,7 +212,27 @@ func runAgent(ctx context.Context) error {
 		}
 		a.ConsoleSync = con.Sync
 	}
+	a.OnConnected = func(s agent.Sender) { up.OnConnected(s) }
+	if cfg.Writable(protocol.ModuleAgentUpdate) {
+		// Self-update (APL-1024): never while another write job runs.
+		up.Busy = func() bool { return a.JobsInFlight() > 1 }
+		a.Writers[protocol.MsgHostUpdate] = up.Handle
+	}
 	return a.Run(ctx, token)
+}
+
+func newUpdater() *selfupdate.Updater {
+	exe, err := os.Executable()
+	if err == nil {
+		if p, e := filepath.EvalSymlinks(exe); e == nil {
+			exe = p
+		}
+	}
+	up := selfupdate.New(exe, env.Dir(), env.Version)
+	up.IsService = service.IsService
+	up.RestartArmed = service.RestartArmed
+	up.Logf = log.Printf
+	return up
 }
 
 // setupFileLog sends the service's log to ProgramData\Lattice\logs,

@@ -33,6 +33,7 @@ const (
 	MsgUpdatesInstall = "updates_install"
 	MsgLicenceRearm   = "licence_rearm"
 	MsgHostReboot     = "host_reboot"
+	MsgHostUpdate     = "host_update"
 	MsgConnected      = "connected"
 )
 
@@ -43,6 +44,7 @@ const (
 	ModuleWindowsUpdates = "windows.updates"
 	ModuleWindowsLicence = "windows.licence"
 	ModuleWindowsReboot  = "windows.reboot"
+	ModuleAgentUpdate    = "agent.update"
 )
 
 // CommandModule maps a write command to the module that must be writable.
@@ -57,6 +59,7 @@ var CommandModule = map[string]string{
 	MsgUpdatesInstall: ModuleWindowsUpdates,
 	MsgLicenceRearm:   ModuleWindowsLicence,
 	MsgHostReboot:     ModuleWindowsReboot,
+	MsgHostUpdate:     ModuleAgentUpdate,
 }
 
 // Job statuses and the refusal error.
@@ -77,7 +80,7 @@ const (
 )
 
 // Capabilities a read-only host reports.
-var Capabilities = []string{"core", "metrics", "health", "windows.updates", "hyperv"}
+var Capabilities = []string{"core", "metrics", "health", "windows.updates", "hyperv", "agent.update"}
 
 // Envelope is what the host sends (same shape as the worker socket).
 type Envelope struct {
@@ -594,4 +597,27 @@ const (
 	ErrNoRearms    = "no_rearms_left"
 	ErrVMsRunning  = "vms_running"
 	ErrNoneToApply = "nothing_to_install"
+)
+
+// --- Agent self-update (APL-1024, module agent.update).
+
+// HostUpdate is host_update: replace lattice-host with release Version
+// (vX.Y.Z) from GitHub and restart. Same version succeeds as a no-op; an
+// older one is refused (downgrade_refused) unless AllowDowngrade. Progress
+// is host_job_status running with step downloading, verifying, swapping,
+// restarting; the final succeeded (detail.version) comes from the NEW
+// process after it is connected, or failed update_rolled_back from the old
+// one when the new binary crashed twice or did not connect within 5 min.
+type HostUpdate struct {
+	JobID          string `json:"job_id"`
+	Version        string `json:"version"`
+	AllowDowngrade bool   `json:"allow_downgrade,omitempty"`
+}
+
+// host_update steps.
+const (
+	StepDownloading = "downloading"
+	StepVerifying   = "verifying"
+	StepSwapping    = "swapping"
+	StepRestarting  = "restarting"
 )
