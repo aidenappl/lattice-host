@@ -18,8 +18,9 @@ import (
 	"github.com/aidenappl/lattice-host/ps"
 )
 
-// scriptsInRepo returns every string const/var named script* in
-// the repo's non-test Go files, keyed "<file>:<name>".
+// scriptsInRepo returns every string const/var named script* in the repo's
+// non-test Go files, keyed "<file>:<name>", and every *.ps1 file, keyed by
+// its path (images/ubuntu-2404/build.ps1).
 func scriptsInRepo(t *testing.T) map[string]string {
 	t.Helper()
 	root, err := filepath.Abs("../..")
@@ -34,6 +35,15 @@ func scriptsInRepo(t *testing.T) map[string]string {
 		}
 		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
 			return filepath.SkipDir
+		}
+		if !d.IsDir() && strings.HasSuffix(path, ".ps1") {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			rel, _ := filepath.Rel(root, path)
+			out[rel] = string(b)
+			return nil
 		}
 		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
@@ -101,7 +111,10 @@ func TestScriptsParse(t *testing.T) {
 		t.Skip("pwsh not on PATH")
 	}
 	scripts := scriptsInRepo(t)
-	if len(scripts) < 20 {
+	if _, ok := scripts[filepath.Join("images", "ubuntu-2404", "build.ps1")]; !ok {
+		t.Fatal("build.ps1 was not picked up")
+	}
+	if len(scripts) < 21 {
 		t.Fatalf("found only %d scripts; the scan is broken", len(scripts))
 	}
 	// What actually reaches powershell.exe: the one-line wrapper around ps.prelude.

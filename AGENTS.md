@@ -39,9 +39,10 @@ agent/             collection schedule, payload replay on reconnect, command han
 winops/            windows.updates / windows.licence / windows.reboot: updates_install, licence_rearm, host_reboot
 hyperv/            the hyperv module: vm_* commands, step journal, rollback; PowerShell in scripts.go
 console/           COM1 capture per managed VM (named pipe → rolling buffer), secret redaction
-seed/              NoCloud seed ISO writer
+seed/              NoCloud seed ISO writer (ISO 9660 + Joliet, label CIDATA), pure Go
+diskconv/          qcow2 (Ubuntu cloud image) to fixed VHD, pure Go, for `image convert`
 imagestore/        golden image registry: import (copy + sha256), list, verify, prune to 2 per name
-images/ubuntu-2404/  Packer hyperv-iso template, provision/cleanup scripts, cloud-init seed templates (images_test.go checks the seed contract) (ISO 9660 + Joliet, label CIDATA), pure Go
+images/ubuntu-2404/  build.ps1 + build/user-data.tmpl (golden-image build), provision/cleanup scripts, cloud-init/ worker seed templates (images_test.go checks the seed contract and the build seed)
 collectors/        capacity, metrics, inventory, health, updates; PowerShell scripts in scripts.go
   testdata/        PowerShell 5.1 output fixtures the tests replay
 ps/                Executor interface, the real PowerShell executor, Fake, List[T] for PS's array quirk
@@ -138,20 +139,25 @@ One PowerShell collector runs at a time (`agent.psMu`). Budget: under 1 % CPU an
 - **`vm_seed_detach`** `{job_id, lattice_vm_id}`: removes the DVD drive holding the VM's `seed.iso` (works while running) and deletes the file, only from the VM's own `lattice-vm-<id>` folder; other ISOs stay. Idempotent. Detail `{removed_drives, deleted_iso}`.
 - **`vm_console`**: the last `lines` (default 200, max 2000) of COM1 from a 256 KB rolling buffer per VM, ANSI stripped, credentials redacted (`token=…`, `--token …`, `password: …`, prefixed keys like `ljt_…`, JWTs, bearer tokens). Capture starts with `vm_create`/`vm_start` and follows the managed VMs in each capacity snapshot.
 
-**Golden image (`images/ubuntu-2404/`, APL-928).** Packer `hyperv-iso`, built on a Hyper-V host: Ubuntu 24.04 LTS, Gen 2, Secure Boot template MicrosoftUEFICertificateAuthority, Docker CE, lattice-runner built from its latest release tag into `/opt/lattice-runner` with its systemd unit installed **but not enabled and with no `.env`** (the unit is byte-identical to lattice-runner `cmd/setup.go` `serviceTemplate`; a test checks this when the runner repo is checked out next to this one), Go (the runner's `update.sh` rebuilds from source), `linux-tools-virtual`/`linux-cloud-tools-virtual`/`hyperv-daemons` (`hv-kvp-daemon` reports the guest IP to the host), cloud-init limited to `datasource_list: [ NoCloud, None ]` with growpart/resize_rootfs, serial console on ttyS0 (115200) and a getty there, snapd and `systemd-networkd-wait-online` off for a fast first boot. `cleanup.sh` removes everything per-machine or secret: `.env`, SSH host keys, machine-id, cloud-init state, apt lists; the `packer` build user is locked, loses sudo and is deleted by cloud-init on first boot.
+**Golden image (`images/ubuntu-2404/`, APL-928).** Built on a Hyper-V host by `build.ps1` from **Ubuntu's own cloud image**: no installer, no SSH, no GRUB typing, no KVP (the old Packer `hyperv-iso` build timed out on SSH twice on Sterling and was removed). The result: Ubuntu 24.04 LTS, Gen 2, Secure Boot template MicrosoftUEFICertificateAuthority, Docker CE, lattice-runner built from its latest release tag into `/opt/lattice-runner` with its systemd unit installed **but not enabled and with no `.env`** (the unit is byte-identical to lattice-runner `cmd/setup.go` `serviceTemplate`; a test checks this when the runner repo is checked out next to this one), Go (the runner's `update.sh` rebuilds from source), `linux-tools-virtual`/`linux-cloud-tools-virtual`/`hyperv-daemons` (`hv-kvp-daemon` reports the guest IP to the host), cloud-init limited to `datasource_list: [ NoCloud, None ]` (`/etc/cloud/cloud.cfg.d/99-lattice.cfg`, so it wins over the cloud image's `90_dpkg.cfg`) with growpart/resize_rootfs, serial console on ttyS0 (115200) and a getty there, snapd and `systemd-networkd-wait-online` off for a fast first boot. `cleanup.sh` leaves a pristine first boot: `.env`, SSH host keys, dbus machine-id, cloud-init's netplan file, any `ubuntu` user and apt lists removed, then `cloud-init clean --logs --seed --machine-id`.
 
-Build and register (on the host, as an administrator, ~15 GB free):
+How `build.ps1` works (run as administrator; ~10 GB free in `-WorkDir`):
+
+1. Downloads `noble-server-cloudimg-amd64.img` from `cloud-images.ubuntu.com/noble/current`, checks it against that directory's `SHA256SUMS` (over HTTPS; the GPG signature is not checked) and caches it in `-WorkDir`.
+2. `lattice-host image convert` turns the qcow2 into a fixed VHD in pure Go (`diskconv/`; no third-party `qemu-img` on the host), `Convert-VHD` makes it a dynamic VHDX (1 MB blocks), `Resize-VHD` grows it to 16 GB (growpart fills it on the build boot).
+3. `build/user-data.tmpl` is rendered like the worker seed (each `{{name}}` → JSON string): `write_files` puts `provision.sh`, `cleanup.sh` (base64 from the checkout, CRLF normalised) and `build.sh` in `/root`; `runcmd` runs `build.sh <runner ref> <image version>`, which logs to `/dev/ttyS0`, then prints `LATTICE_BUILD_OK` or `LATTICE_BUILD_FAILED provision|cleanup` and powers off. `users: []`, no SSH. `lattice-host image seed-iso` writes the CIDATA ISO.
+4. A Gen 2 VM `lattice-image-build-<yyyyMMddHHmm>` (2 vCPU, 4 GB static, Secure Boot MicrosoftUEFICertificateAuthority, the disk, the seed DVD, the switch, COM1 → `\\.\pipe\<vmname>`) starts; a background runspace copies the pipe into `<WorkDir>\<vmname>\build-console.log`. One progress line a minute (minutes, state, last console line) until the VM is Off or `-TimeoutMinutes` (40) pass.
+5. The VM is always removed (`finally`). Success needs a `LATTICE_BUILD_OK` line; otherwise exit 1 with the last 40 console lines (the log is kept, the disk deleted). On success: `Optimize-VHD -Mode Full` (mounted read-only), `image import --name ubuntu-2404 --os "Ubuntu 24.04 LTS" --version <yyyy.MM.dd>`, `image verify`.
 
 ```powershell
-cd images\ubuntu-2404
-packer init .
-packer build -var "switch_name=External" .
-lattice-host image import "output\ubuntu-2404\Virtual Hard Disks\ubuntu-2404.vhdx" --name ubuntu-2404 --os "Ubuntu 24.04 LTS"
+powershell -ExecutionPolicy Bypass -File images\ubuntu-2404\build.ps1 [-SwitchName External] [-WorkDir D:\Lattice\build] [-RunnerRef latest|vX.Y.Z]
 lattice-host image list      # what host_capacity reports
 lattice-host image verify    # re-hash against the manifests
 ```
 
-`image import` copies the VHDX to `images\<name>\<name>-<version>.vhdx` (version defaults to the file's date, `YYYY.MM.DD`), hashing as it copies, then atomically replaces `manifest.json` (`name`, `os`, `version`, `path`, `sha256`, `size_bytes`, `built_at`) and keeps only the current and previous file. Clones are full copies, so replacing an image never affects existing VMs. **Rebuild monthly** (security updates; the first boot doesn't run `apt upgrade`), and whenever lattice-runner ships a release that new workers must start on; `POST /images/build` from the API comes later. The ISO checksum is read from Ubuntu's `SHA256SUMS`; bump `iso_url` when a new 24.04 point release ships.
+The script finds `lattice-host.exe` on PATH or from the LatticeHost service, and the first External switch when `-SwitchName` is omitted. `internal/pscheck` parses it with pwsh in CI (every `*.ps1` in the repo).
+
+`image import` copies the VHDX to `images\<name>\<name>-<version>.vhdx` (version defaults to the file's date, `YYYY.MM.DD`), hashing as it copies, then atomically replaces `manifest.json` (`name`, `os`, `version`, `path`, `sha256`, `size_bytes`, `built_at`) and keeps only the current and previous file. Clones are full copies, so replacing an image never affects existing VMs. **Rebuild monthly** (security updates; the first boot doesn't run `apt upgrade`), and whenever lattice-runner ships a release that new workers must start on; `POST /images/build` from the API comes later. `noble/current` always serves the latest 24.04 cloud image, so a monthly `build.ps1` run picks up the point releases and security updates.
 
 **Seed contract (what lattice-api fills for `vm_create`).** Templates are in `images/ubuntu-2404/cloud-init/`. Every `{{name}}` is replaced by the **JSON encoding** of its value (strings become quoted strings, lists become arrays). JSON is valid YAML, so no value can break out of its field, and the runner's settings reach `.env` as separate argv elements, never through a shell string.
 

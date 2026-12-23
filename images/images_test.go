@@ -1,8 +1,10 @@
-// Package images holds the Packer templates and cloud-init seed templates;
+// Package images holds the golden-image build (build.ps1, build seed, scripts)
+// and the worker cloud-init seed templates;
 // this test checks the seed contract lattice-api fills (AGENTS.md).
 package images
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,7 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var rePlaceholder = regexp.MustCompile(`\{\{([a-z_]+)\}\}`)
+var rePlaceholder = regexp.MustCompile(`\{\{([a-z0-9_]+)\}\}`)
 
 // render does what lattice-api must: every {{name}} becomes json(value).
 func render(t *testing.T, path string, vars map[string]any) string {
@@ -123,8 +125,7 @@ func TestRunnerUnitMatchesRunner(t *testing.T) {
 
 func TestNoSecretsBakedIn(t *testing.T) {
 	cleanup, _ := os.ReadFile("ubuntu-2404/scripts/cleanup.sh")
-	for _, must := range []string{"rm -f /opt/lattice-runner/.env", "rm -f /etc/ssh/ssh_host_*", "truncate -s 0 /etc/machine-id",
-		"cloud-init clean", "passwd -l packer", "rm -f /etc/sudoers.d/packer"} {
+	for _, must := range []string{"rm -f /opt/lattice-runner/.env", "rm -f /etc/ssh/ssh_host_*", "cloud-init clean --logs --seed --machine-id", "rm -f /etc/netplan/50-cloud-init.yaml"} {
 		if !strings.Contains(string(cleanup), must) {
 			t.Errorf("cleanup.sh lost %q", must)
 		}
@@ -140,43 +141,68 @@ func TestNoSecretsBakedIn(t *testing.T) {
 		t.Error("Go must come from the runner's go.mod with GOTOOLCHAIN=local")
 	}
 	cfg := string(prov)
-	for _, must := range []string{"datasource_list: [ NoCloud, None ]", "console=ttyS0", "hv-kvp-daemon", "growpart"} {
+	for _, must := range []string{"datasource_list: [ NoCloud, None ]", "99-lattice.cfg", "console=ttyS0", "hv-kvp-daemon", "growpart"} {
 		if !strings.Contains(cfg, must) {
 			t.Errorf("provision.sh lost %q", must)
 		}
 	}
 }
 
-// Packer's hyperv builder learns the build VM's IP only through KVP, so the
-// autoinstalled system must ship hv-kvp-daemon before Packer can SSH in
-// (provision.sh runs after that). Without it the build times out on SSH.
-func TestAutoinstallReportsIPOverKVP(t *testing.T) {
-	b, err := os.ReadFile("ubuntu-2404/http/user-data")
-	if err != nil {
-		t.Fatal(err)
+// The build seed (build.ps1 renders it) must be valid YAML that writes the
+// repo's scripts verbatim, runs build.sh with the ref as argv, and reports
+// both console markers build.ps1 waits for.
+func TestBuildUserData(t *testing.T) {
+	prov, _ := os.ReadFile("ubuntu-2404/scripts/provision.sh")
+	clean, _ := os.ReadFile("ubuntu-2404/scripts/cleanup.sh")
+	b64 := func(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
+	ud := render(t, "ubuntu-2404/build/user-data.tmpl", map[string]any{
+		"provision_b64": b64(prov), "cleanup_b64": b64(clean), "runner_ref": "latest", "image_version": "2026.12.22",
+	})
+	if !strings.HasPrefix(ud, "#cloud-config\n") {
+		t.Fatal("must start with #cloud-config")
 	}
 	var doc struct {
-		Autoinstall struct {
-			Packages     []string `yaml:"packages"`
-			LateCommands []string `yaml:"late-commands"`
-		} `yaml:"autoinstall"`
+		Users      []any               `yaml:"users"`
+		WriteFiles []map[string]string `yaml:"write_files"`
+		Runcmd     [][]string          `yaml:"runcmd"`
 	}
-	if err := yaml.Unmarshal(b, &doc); err != nil {
-		t.Fatalf("http/user-data is not YAML: %v", err)
+	if err := yaml.Unmarshal([]byte(ud), &doc); err != nil {
+		t.Fatalf("build user-data is not YAML: %v\n%s", err, ud)
 	}
-	for _, p := range []string{"openssh-server", "hyperv-daemons"} {
-		if !slices.Contains(doc.Autoinstall.Packages, p) {
-			t.Errorf("autoinstall packages %v lack %s", doc.Autoinstall.Packages, p)
+	if doc.Users == nil || len(doc.Users) != 0 {
+		t.Errorf("users must be an explicit empty list (no default ubuntu user), got %v", doc.Users)
+	}
+	files := map[string]string{}
+	for _, f := range doc.WriteFiles {
+		c := f["content"]
+		if f["encoding"] == "b64" {
+			d, err := base64.StdEncoding.DecodeString(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c = string(d)
+		}
+		files[f["path"]] = c
+	}
+	if files["/root/provision.sh"] != string(prov) || files["/root/cleanup.sh"] != string(clean) {
+		t.Error("scripts not written verbatim")
+	}
+	build := files["/root/build.sh"]
+	for _, must := range []string{"LATTICE_BUILD_OK", "LATTICE_BUILD_FAILED provision", "LATTICE_BUILD_FAILED cleanup", "/dev/ttyS0", "poweroff"} {
+		if !strings.Contains(build, must) {
+			t.Errorf("build.sh lacks %q", must)
 		}
 	}
-	if !slices.ContainsFunc(doc.Autoinstall.LateCommands, func(c string) bool { return strings.Contains(c, "enable hv-kvp-daemon") }) {
-		t.Error("late-commands must enable hv-kvp-daemon")
+	if fmt.Sprint(doc.Runcmd) != "[[bash /root/build.sh latest 2026.12.22]]" {
+		t.Errorf("runcmd = %v", doc.Runcmd)
 	}
-	hcl, err := os.ReadFile("ubuntu-2404/ubuntu-2404.pkr.hcl")
+	ps1, err := os.ReadFile("ubuntu-2404/build.ps1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := regexp.MustCompile(`boot_wait\s*=\s*"(\d+)s"`).FindSubmatch(hcl); m == nil || len(m[1]) < 2 {
-		t.Errorf("boot_wait must be at least 10s (GRUB on a Gen 2 DVD boot can take longer than 5s to appear)")
+	for _, must := range []string{"LATTICE_BUILD_OK", "SHA256SUMS", "image convert", "image seed-iso", "image import", "MicrosoftUEFICertificateAuthority", "finally"} {
+		if !strings.Contains(string(ps1), must) {
+			t.Errorf("build.ps1 lacks %q", must)
+		}
 	}
 }
