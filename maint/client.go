@@ -291,7 +291,8 @@ func (d *Detector) Mode() string {
 	}
 	ttl := d.TTL
 	if ttl == 0 {
-		ttl = time.Minute
+		// host_capacity asks every 60 s; schtasks /Query need not run that often.
+		ttl = 5 * time.Minute
 	}
 	if d.at.IsZero() || now().Sub(d.at) >= ttl {
 		d.present, d.at = d.TaskExists(), now()

@@ -482,7 +482,7 @@ func TestTaskDefinition(t *testing.T) {
 		t.Error("the service account must only read and run the task")
 	}
 	dd := DirSDDL(sid)
-	if !strings.HasPrefix(dd, "D:PAI") || !strings.Contains(dd, "(A;;0x1200ab;;;"+sid+")") || !strings.Contains(dd, "(A;OIIO;0x1301bf;;;"+sid+")") {
+	if !strings.HasPrefix(dd, "O:BAD:PAI") || !strings.Contains(dd, "(A;;0x1200ab;;;"+sid+")") || !strings.Contains(dd, "(A;OIIO;0x1301bf;;;"+sid+")") {
 		t.Errorf("dir SDDL = %s", dd)
 	}
 	for _, a := range []string{"LocalSystem", `.\LocalSystem`, `NT AUTHORITY\SYSTEM`, "S-1-5-18"} {

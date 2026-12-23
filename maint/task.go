@@ -40,15 +40,17 @@ func TaskSDDL(serviceSID string) string {
 	return "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;" + serviceSID + ")"
 }
 
-// DirSDDL is the maint directory's DACL (protected: nothing inherited from
-// C:\ProgramData\Lattice). SYSTEM and Administrators full control. The
+// DirSDDL is the maint directory's owner (Administrators, so a service
+// account that created the directory keeps no implicit owner rights) and
+// DACL (protected: nothing inherited from C:\ProgramData\Lattice). SYSTEM
+// and Administrators full control. The
 // service account may list the directory and add files to it (0x1200ab:
 // list, add file, read EA, traverse, read attributes, read control,
 // synchronize; no delete, no subdirectories) and has modify on the files in
 // it (0x1301bf, inherit-only on objects): it writes requests and reads and
 // removes results, but cannot delete, rename or replace the directory.
 func DirSDDL(serviceSID string) string {
-	return "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200ab;;;" + serviceSID + ")(A;OIIO;0x1301bf;;;" + serviceSID + ")"
+	return "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200ab;;;" + serviceSID + ")(A;OIIO;0x1301bf;;;" + serviceSID + ")"
 }
 
 // TaskXML is the LatticeHostMaint definition (Task Scheduler schema 1.2):

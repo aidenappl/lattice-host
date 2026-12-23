@@ -186,7 +186,9 @@ func Serve(ctx context.Context, dir string, actions map[string]Action, exec func
 	var req Request
 	res := Result{V: version, StartedAt: started}
 	if err := Strict(b, &req); err != nil {
-		res.Code, res.Error = CodeRefused, "refused: malformed request: "+err.Error()
+		// No decoder detail: the file could be a hard link to something the
+		// service account may not read.
+		res.Code, res.Error = CodeRefused, "refused: malformed request"
 		return writeResult(dir, res, now)
 	}
 	// Echo identifiers only when well-formed.
