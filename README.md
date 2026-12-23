@@ -16,7 +16,7 @@ Lattice agent for Windows Server / Hyper-V parent hosts: reports inventory, metr
 - **health** every 15 min: disk health and wear, WHEA, unexpected shutdowns, NTFS/disk errors, VSS writers, time drift, Hyper-V services, VM heartbeats, checkpoint age, storage overprovisioning, certificates
 - **updates** every 6 h: pending Windows updates and history, pending reboot, licence (eval expiry, rearms left), Defender
 
-By default it changes nothing on the host. With `hyperv` in `writable_modules` (set on the host in `host.yaml`) it also builds and manages Lattice worker VMs: create from a golden image with a NoCloud seed, start, stop, resize, delete and serial console, only ever on VMs marked `lattice-vm:<id>`. Likewise `windows.updates`, `windows.licence` and `windows.reboot` enable installing Windows updates, rearming an evaluation licence and a planned reboot, each step sent by Lattice's patch flow. Anything not listed is refused (`module_not_writable`).
+By default it changes nothing on the host. With `hyperv` in `writable_modules` (set on the host in `host.yaml`) it also builds and manages Lattice worker VMs: create from a golden image with a NoCloud seed, start, stop, resize, delete and serial console, only ever on VMs marked `lattice-vm:<id>`. Likewise `windows.updates`, `windows.licence` and `windows.reboot` enable installing Windows updates, rearming an evaluation licence and a planned reboot, each step sent by Lattice's patch flow, and `agent.update` lets Lattice upgrade the agent itself (`host_update`: download a release, verify its checksum, swap, restart, roll back if the new version doesn't connect within 5 min). Anything not listed is refused (`module_not_writable`).
 
 ## Role in the appleby.cloud ecosystem
 
@@ -79,7 +79,7 @@ service/      Windows service
 
 ## Deployment
 
-Every push to `main` cuts the next patch release with `lattice-host_windows_amd64.exe` and its `.sha256`, which lattice-api's `/install/host` installs. `[release-minor]` or `[release-major]` in a commit message bumps further.
+Every push to `main` cuts the next patch release with `lattice-host_windows_amd64.exe` and its `.sha256`, which lattice-api's `/install/host` installs and `host_update` upgrades to. `[release-minor]` or `[release-major]` in a commit message bumps further.
 
 ## Contributing & further reading
 

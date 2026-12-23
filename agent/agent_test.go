@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/aidenappl/lattice-host/collectors"
 	"github.com/aidenappl/lattice-host/env"
@@ -112,5 +113,58 @@ func TestWritersRunOnlyWhenWritable(t *testing.T) {
 		if s.sent[0].CommandID != "c9" || st.JobID != "j1" || st.Status != protocol.JobSucceeded {
 			t.Fatalf("writable: %+v %+v", s.sent[0], st)
 		}
+	}
+}
+
+// host_update needs agent.update in writable_modules (APL-1024).
+func TestHostUpdateNeedsAgentUpdateModule(t *testing.T) {
+	a := newAgent("hyperv", "windows.updates", "windows.licence", "windows.reboot")
+	s := &sink{}
+	a.handle(s, protocol.Incoming{Type: protocol.MsgHostUpdate, CommandID: "c", Payload: json.RawMessage(`{"job_id":"u1","version":"v9.9.9"}`)})
+	st := s.sent[0].Payload.(protocol.JobStatus)
+	if st.Error != protocol.ErrModuleNotWritable || st.Detail["module"] != "agent.update" || st.JobID != "u1" {
+		t.Errorf("host_update without agent.update: %+v", st)
+	}
+}
+
+// Writers get the command's envelope ids and count as in flight.
+func TestWriterContext(t *testing.T) {
+	a := newAgent("agent.update")
+	got := make(chan IDs, 1)
+	inflight := make(chan int, 1)
+	a.Writers = map[string]Writer{protocol.MsgHostUpdate: func(ctx context.Context, _ string, _ json.RawMessage, _ func(protocol.JobStatus)) {
+		inflight <- a.JobsInFlight()
+		got <- EnvelopeIDs(ctx)
+	}}
+	a.handle(&sink{}, protocol.Incoming{Type: protocol.MsgHostUpdate, CommandID: "c1", RequestID: "r1", TraceID: "t1", Payload: json.RawMessage(`{}`)})
+	if n := <-inflight; n != 1 {
+		t.Errorf("in flight = %d", n)
+	}
+	if ids := <-got; ids != (IDs{"c1", "r1", "t1"}) {
+		t.Errorf("ids = %+v", ids)
+	}
+}
+
+// OnConnected runs on the API's `connected`, but only after this socket's
+// registration went out.
+func TestOnConnectedAfterRegistration(t *testing.T) {
+	a := newAgent()
+	called := make(chan Sender, 1)
+	a.OnConnected = func(s Sender) { called <- s }
+	s := &sink{}
+	a.handle(s, protocol.Incoming{Type: protocol.MsgConnected})
+	select {
+	case <-called:
+		t.Fatal("ran before registration")
+	case <-time.After(300 * time.Millisecond):
+	}
+	a.attach(s)
+	select {
+	case got := <-called:
+		if got != s {
+			t.Error("wrong sender")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("never ran")
 	}
 }

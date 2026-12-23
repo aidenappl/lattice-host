@@ -51,6 +51,8 @@ type Updater struct {
 	RunVersion func(ctx context.Context, path string) (string, error)
 	Exit       func()
 	Logf       func(string, ...any)
+	// Settle is the pause before Exit so the restarting report leaves.
+	Settle time.Duration
 
 	mu       sync.Mutex
 	watch    *time.Timer
@@ -69,8 +71,9 @@ func New(exe, dir, version string) *Updater {
 			b, err := exec.CommandContext(ctx, path, "version").Output()
 			return strings.TrimSpace(string(b)), err
 		},
-		Exit: func() { os.Exit(3) },
-		Logf: func(string, ...any) {},
+		Exit:   func() { os.Exit(3) },
+		Logf:   func(string, ...any) {},
+		Settle: 2 * time.Second,
 	}
 }
 
@@ -136,7 +139,7 @@ func (u *Updater) Handle(ctx context.Context, kind string, payload json.RawMessa
 	}
 	// The final status comes from the new process once it is connected.
 	send(protocol.StepRestarting, protocol.JobRunning, nil, nil)
-	time.Sleep(2 * time.Second)
+	time.Sleep(u.Settle)
 	u.Exit()
 }
 
