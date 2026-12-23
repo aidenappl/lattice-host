@@ -146,6 +146,13 @@ func TestNoSecretsBakedIn(t *testing.T) {
 			t.Errorf("provision.sh lost %q", must)
 		}
 	}
+	// Debian package names that Ubuntu 24.04 does not have: apt fails the
+	// whole build on them (hyperv-daemons did, on the first cloud-image build).
+	for _, bad := range []string{"hyperv-daemons"} {
+		if regexp.MustCompile(`apt-get install[^\n]*(\\\n[^\n]*)*\b` + regexp.QuoteMeta(bad) + `\b`).MatchString(cfg) {
+			t.Errorf("provision.sh installs %q, which Ubuntu 24.04 does not ship", bad)
+		}
+	}
 }
 
 // The build seed (build.ps1 renders it) must be valid YAML that writes the

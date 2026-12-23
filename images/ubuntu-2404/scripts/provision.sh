@@ -10,10 +10,11 @@ RUNNER_REPO="aidenappl/lattice-runner"
 apt-get update
 apt-get -y full-upgrade
 apt-get install -y --no-install-recommends \
-  linux-tools-virtual linux-cloud-tools-virtual hyperv-daemons \
+  linux-tools-virtual linux-cloud-tools-virtual \
   cloud-init cloud-guest-utils cloud-initramfs-growroot \
   ca-certificates curl git
-# hyperv-daemons provides hv-kvp-daemon: the host reads the guest IP from KVP.
+# linux-cloud-tools-* provides hv-kvp-daemon on Ubuntu (hyperv-daemons is the
+# Debian name and does not exist on 24.04): the host reads the guest IP from KVP.
 systemctl enable hv-kvp-daemon.service || true
 
 # Docker from Docker's own repo (the runner talks to /var/run/docker.sock).
