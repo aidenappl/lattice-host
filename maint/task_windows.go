@@ -5,11 +5,13 @@ package maint
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 
@@ -65,17 +67,22 @@ func AccountSID(account, serviceName string) (string, error) {
 	return sid.String(), nil
 }
 
-// PrepareDir creates the maint directory and sets its DACL (DirSDDL).
+// PrepareDir creates the maint directory and sets its owner and DACL
+// (DirSDDL).
 func PrepareDir(dir, serviceSID string) error {
+	return prepareSecureDir(dir, DirSDDL(serviceSID))
+}
+
+func prepareSecureDir(dir, sddl string) error {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
 	if err := safeDir(dir); err != nil {
 		return err
 	}
-	sd, err := windows.SecurityDescriptorFromString(DirSDDL(serviceSID))
+	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
-		return fmt.Errorf("maint dir SDDL: %w", err)
+		return fmt.Errorf("SDDL: %w", err)
 	}
 	owner, _, err := sd.Owner()
 	if err != nil {
@@ -89,26 +96,176 @@ func PrepareDir(dir, serviceSID string) error {
 		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, owner, nil, dacl, nil)
 }
 
-// InstallTask registers LatticeHostMaint for exe through the Task
-// Scheduler COM API (Schedule.Service, from PowerShell) with TaskSDDL, and
-// prepares the maint directory. It needs an administrator.
-func InstallTask(exe, agentDir, serviceSID string) (string, error) {
+// HelperDir is C:\Program Files\Lattice Host Maint.
+func HelperDir() string {
+	pf := os.Getenv("ProgramW6432")
+	if pf == "" {
+		pf = os.Getenv("ProgramFiles")
+	}
+	if pf == "" {
+		pf = `C:\Program Files`
+	}
+	return HelperDirIn(pf)
+}
+
+// HelperExe is the binary the task runs.
+func HelperExe() string { return filepath.Join(HelperDir(), HelperExeName) }
+
+// readACL returns an object's owner SID and DACL entries.
+func readACL(path string) (string, []ACE, error) {
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return "", nil, err
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return "", nil, err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return "", nil, err
+	}
+	if dacl == nil {
+		// A NULL DACL grants everyone everything.
+		return owner.String(), []ACE{{Type: aceTypeAllowed, Mask: 0xffffffff, SID: "S-1-1-0"}}, nil
+	}
+	var aces []ACE
+	for i := uint16(0); i < dacl.AceCount; i++ {
+		var a *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, uint32(i), &a); err != nil {
+			return "", nil, err
+		}
+		e := ACE{Type: a.Header.AceType, Flags: a.Header.AceFlags, Mask: uint32(a.Mask)}
+		if e.Type == aceTypeAllowed || e.Type == aceTypeDenied {
+			e.SID = (*windows.SID)(unsafe.Pointer(&a.SidStart)).String()
+		}
+		aces = append(aces, e)
+	}
+	return owner.String(), aces, nil
+}
+
+func checkPath(path string, max uint32) error {
+	owner, aces, err := readACL(path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if err := CheckACL(owner, aces, max); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
+}
+
+// VerifyHelper is the helper's check of itself before any action: it runs
+// from the protected copy, and neither that directory, the exe nor the maint
+// directory lets anyone but SYSTEM and Administrators change it.
+func VerifyHelper(exe, agentDir string) error {
+	if !SameFile(exe, HelperExe()) {
+		return fmt.Errorf("the helper runs from %s, not the protected %s", exe, HelperExe())
+	}
+	if err := safeDir(HelperDir()); err != nil {
+		return err
+	}
+	if err := checkPath(HelperDir(), MaskReadExecute); err != nil {
+		return err
+	}
+	if err := checkPath(HelperExe(), MaskReadExecute); err != nil {
+		return err
+	}
+	return checkPath(Dir(agentDir), MaskListAdd)
+}
+
+// installCopy copies src over the helper exe (temp file in the protected
+// directory, so it inherits its DACL; the previous exe is kept as .old).
+func installCopy(src string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	f, err := os.CreateTemp(HelperDir(), HelperExeName+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, err = io.Copy(f, in)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	exe, old := HelperExe(), HelperExe()+".old"
+	_ = os.Remove(old)
+	if _, err := os.Stat(exe); err == nil {
+		if err := os.Rename(exe, old); err != nil {
+			os.Remove(tmp)
+			return fmt.Errorf("move the previous helper aside: %w", err)
+		}
+	}
+	if err := os.Rename(tmp, exe); err != nil {
+		_ = os.Rename(old, exe)
+		os.Remove(tmp)
+		return err
+	}
+	// Owner Administrators, whatever the creating admin's default owner is.
+	ba, err := windows.StringToSid(AdministratorsSID)
+	if err != nil {
+		return err
+	}
+	return windows.SetNamedSecurityInfo(exe, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, ba, nil, nil, nil)
+}
+
+// InstallTask (administrator) copies src (the lattice-host.exe being run)
+// to the protected helper directory, records version, prepares the maint
+// directory, registers LatticeHostMaint for the copy through the Task
+// Scheduler COM API with TaskSDDL, and verifies the result as the helper
+// will. It returns the task's DACL.
+func InstallTask(src, agentDir, serviceSID, version string) (string, error) {
 	if !Elevated() {
 		return "", fmt.Errorf("registering the %s task needs an administrator", TaskName)
 	}
 	if err := PrepareDir(Dir(agentDir), serviceSID); err != nil {
 		return "", fmt.Errorf("maint dir: %w", err)
 	}
+	if err := prepareSecureDir(HelperDir(), HelperDirSDDL(serviceSID)); err != nil {
+		return "", fmt.Errorf("helper dir: %w", err)
+	}
+	if !SameFile(src, HelperExe()) {
+		if err := installCopy(src); err != nil {
+			return "", fmt.Errorf("copy the helper: %w", err)
+		}
+	}
+	if err := WriteHelperVersion(HelperDir(), version); err != nil {
+		return "", err
+	}
 	var out struct {
 		SDDL string `json:"sddl"`
 	}
 	err := ps.PowerShell{Timeout: 2 * time.Minute}.JSON(context.Background(), "register_task",
-		ps.WithParams(scriptRegisterTask, map[string]string{"name": TaskName, "xml": TaskXML(exe), "sddl": TaskSDDL(serviceSID)}), &out)
-	return out.SDDL, err
+		ps.WithParams(scriptRegisterTask, map[string]string{"name": TaskName, "xml": TaskXML(HelperExe()), "sddl": TaskSDDL(serviceSID)}), &out)
+	if err != nil {
+		return "", err
+	}
+	if err := VerifyHelper(HelperExe(), agentDir); err != nil {
+		return out.SDDL, fmt.Errorf("installed, but the helper would refuse to run: %w", err)
+	}
+	return out.SDDL, nil
 }
 
-// UninstallTask removes the task (a missing one is fine).
+// UninstallTask removes the task and the helper directory (a missing one is
+// fine).
 func UninstallTask() error {
-	return ps.PowerShell{Timeout: 2 * time.Minute}.JSON(context.Background(), "delete_task",
+	err := ps.PowerShell{Timeout: 2 * time.Minute}.JSON(context.Background(), "delete_task",
 		ps.WithParams(scriptDeleteTask, map[string]string{"name": TaskName}), &map[string]any{})
+	if _, serr := os.Lstat(HelperDir()); serr == nil {
+		if derr := safeDir(HelperDir()); derr != nil {
+			return derr
+		}
+		if rerr := os.RemoveAll(HelperDir()); rerr != nil && err == nil {
+			err = rerr
+		}
+	}
+	return err
 }

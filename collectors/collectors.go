@@ -30,8 +30,10 @@ type Collector struct {
 	// needs an administrator, so a non-elevated agent sends it to the SYSTEM
 	// helper (maint.Router); nil runs it through PS.
 	Search maint.Runner
-	// MaintHelper reports host_capacity.maint_helper; nil leaves it out.
-	MaintHelper func() string
+	// MaintHelper reports host_capacity.maint_helper and MaintHelperVersion
+	// maint_helper_version; nil leaves them out.
+	MaintHelper        func() string
+	MaintHelperVersion func() string
 	// Dir holds state.json and images/.
 	Dir string
 	Now func() time.Time
@@ -124,6 +126,9 @@ func (c *Collector) Capacity(ctx context.Context) (protocol.Capacity, error) {
 	}
 	if c.MaintHelper != nil {
 		out.MaintHelper = c.MaintHelper()
+	}
+	if c.MaintHelperVersion != nil {
+		out.MaintHelperVersion = c.MaintHelperVersion()
 	}
 	for _, v := range raw.VMs {
 		out.VMs = append(out.VMs, protocol.CapacityVM{

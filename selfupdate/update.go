@@ -174,34 +174,21 @@ func (u *Updater) prepare(ctx context.Context, req protocol.HostUpdate, progress
 	_ = os.Remove(probe)
 
 	progress(protocol.StepDownloading)
-	base := strings.TrimRight(u.BaseURL, "/") + "/" + req.Version + "/" + Asset
-	sumText, err := u.get(ctx, base+".sha256", 1<<10, nil)
-	if err != nil {
-		return false, fail(ErrDownload, protocol.StepDownloading, "%s.sha256: %v", Asset, err)
-	}
-	want := strings.ToLower(strings.Fields(string(sumText) + " ")[0])
-	if len(want) != 64 {
-		return false, fail(ErrDownload, protocol.StepDownloading, "%s.sha256 is not a SHA-256", Asset)
-	}
 	staged := u.newPath()
 	defer os.Remove(staged) // after a swap it no longer exists
-	f, err := os.OpenFile(staged, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
-	if err != nil {
-		return false, fail(ErrNotWritable, protocol.StepDownloading, "%v", err)
-	}
-	h := sha256.New()
-	_, err = u.get(ctx, base, 200<<20, io.MultiWriter(f, h))
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return false, fail(ErrDownload, protocol.StepDownloading, "%s: %v", Asset, err)
+	if err := Fetch(ctx, u.HTTP, u.BaseURL, req.Version, staged); err != nil {
+		var fe *FetchError
+		if errors.As(err, &fe) {
+			step := protocol.StepDownloading
+			if fe.Code == ErrChecksum {
+				step = protocol.StepVerifying
+			}
+			return false, fail(fe.Code, step, "%s", fe.Msg)
+		}
+		return false, fail(ErrDownload, protocol.StepDownloading, "%v", err)
 	}
 
 	progress(protocol.StepVerifying)
-	if got := hex.EncodeToString(h.Sum(nil)); got != want {
-		return false, fail(ErrChecksum, protocol.StepVerifying, "sha256 %s, release says %s", got, want)
-	}
 	vctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	v, err := u.RunVersion(vctx, staged)
 	cancel()
@@ -260,12 +247,54 @@ func rollback(exe, old, failed string) error {
 	return nil
 }
 
-func (u *Updater) get(ctx context.Context, url string, limit int64, w io.Writer) ([]byte, error) {
+// FetchError is a failed Fetch; Code is ErrDownload, ErrChecksum or
+// ErrNotWritable.
+type FetchError struct{ Code, Msg string }
+
+func (e *FetchError) Error() string { return e.Msg }
+
+// Fetch downloads release version's Asset from baseURL into dest and checks
+// it against the release's own .sha256 asset. On any error dest is removed.
+// It never trusts a hash from anywhere else.
+func Fetch(ctx context.Context, hc *http.Client, baseURL, version, dest string) error {
+	if !ValidVersion(version) {
+		return &FetchError{Code: protocol.ErrBadRequest, Msg: fmt.Sprintf("version %q is not vX.Y.Z", version)}
+	}
+	base := strings.TrimRight(baseURL, "/") + "/" + version + "/" + Asset
+	sumText, err := get(ctx, hc, base+".sha256", 1<<10, nil)
+	if err != nil {
+		return &FetchError{Code: ErrDownload, Msg: fmt.Sprintf("%s.sha256: %v", Asset, err)}
+	}
+	want := strings.ToLower(strings.Fields(string(sumText) + " ")[0])
+	if len(want) != 64 {
+		return &FetchError{Code: ErrDownload, Msg: Asset + ".sha256 is not a SHA-256"}
+	}
+	f, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	if err != nil {
+		return &FetchError{Code: ErrNotWritable, Msg: err.Error()}
+	}
+	h := sha256.New()
+	_, err = get(ctx, hc, base, 200<<20, io.MultiWriter(f, h))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(dest)
+		return &FetchError{Code: ErrDownload, Msg: fmt.Sprintf("%s: %v", Asset, err)}
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != want {
+		os.Remove(dest)
+		return &FetchError{Code: ErrChecksum, Msg: fmt.Sprintf("sha256 %s, release says %s", got, want)}
+	}
+	return nil
+}
+
+func get(ctx context.Context, hc *http.Client, url string, limit int64, w io.Writer) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := u.HTTP.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
 	}

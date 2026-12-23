@@ -29,6 +29,13 @@ func AccountSID(account, serviceName string) (string, error) {
 
 func PrepareDir(string, string) error { return errUnsupported }
 
-func InstallTask(string, string, string) (string, error) { return "", errUnsupported }
+// HelperDir is empty off Windows (there is no helper).
+func HelperDir() string { return "" }
+
+func HelperExe() string { return "" }
+
+func VerifyHelper(string, string) error { return errUnsupported }
+
+func InstallTask(string, string, string, string) (string, error) { return "", errUnsupported }
 
 func UninstallTask() error { return errUnsupported }

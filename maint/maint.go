@@ -169,8 +169,10 @@ func Strict(raw json.RawMessage, out any) error {
 // Serve is `lattice-host maint-helper`: read the request, delete it, run
 // the action, write the result atomically, and return the result (for the
 // helper's log). The error is set only when no result could be written (no
-// request, an unsafe directory).
-func Serve(ctx context.Context, dir string, actions map[string]Action, exec func(time.Duration) ps.Executor, now func() time.Time) (Result, error) {
+// request, an unsafe directory). guard (VerifyHelper) runs after the request
+// is consumed and before anything else: when it fails every request is
+// refused.
+func Serve(ctx context.Context, dir string, actions map[string]Action, exec func(time.Duration) ps.Executor, now func() time.Time, guard func() error) (Result, error) {
 	if err := safeDir(dir); err != nil {
 		return Result{}, err
 	}
@@ -200,6 +202,12 @@ func Serve(ctx context.Context, dir string, actions map[string]Action, exec func
 	}
 	if _, ok := actions[req.Action]; ok {
 		res.Action = req.Action
+	}
+	if guard != nil {
+		if err := guard(); err != nil {
+			res.Code, res.Error = CodeRefused, "refused: the helper install is not protected: "+err.Error()
+			return writeResult(dir, res, now)
+		}
 	}
 	act, params, err := Check(req, actions, started)
 	if err != nil {
@@ -261,6 +269,10 @@ func writeAtomic(dir, name string, v any) error {
 	if err != nil {
 		return err
 	}
+	return writeAtomicBytes(dir, name, b)
+}
+
+func writeAtomicBytes(dir, name string, b []byte) error {
 	f, err := os.CreateTemp(dir, name+".*.tmp")
 	if err != nil {
 		return err

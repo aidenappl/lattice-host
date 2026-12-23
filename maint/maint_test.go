@@ -112,7 +112,7 @@ func readRes(t *testing.T, dir string) Result {
 }
 
 func serve(dir string, acts map[string]Action, now time.Time) (Result, error) {
-	return Serve(context.Background(), dir, acts, func(time.Duration) ps.Executor { return &ps.Fake{} }, func() time.Time { return now })
+	return Serve(context.Background(), dir, acts, func(time.Duration) ps.Executor { return &ps.Fake{} }, func() time.Time { return now }, nil)
 }
 
 func TestServe(t *testing.T) {

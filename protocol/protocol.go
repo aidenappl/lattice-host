@@ -424,6 +424,11 @@ type Capacity struct {
 	// (neither: updates_install, licence_rearm and host_reboot are refused
 	// with maint_helper_missing, so the API should not plan them).
 	MaintHelper string `json:"maint_helper,omitempty"`
+	// MaintHelperVersion is the release of the helper's protected copy
+	// (C:\Program Files\Lattice Host Maint) when maint_helper is present. The
+	// agent sends helper_update after its own update; an older value means
+	// that failed (re-run lattice-host service install-helper).
+	MaintHelperVersion string `json:"maint_helper_version,omitempty"`
 }
 
 // Values of Capacity.MaintHelper.

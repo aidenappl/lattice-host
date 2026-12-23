@@ -105,6 +105,10 @@ func TestCapacityReportsMaintHelper(t *testing.T) {
 			t.Errorf("maint_helper = %q, want %q", back.MaintHelper, m)
 		}
 	}
+	c.MaintHelperVersion = func() string { return "v0.9.1" }
+	if cp, _ := c.Capacity(context.Background()); cp.MaintHelperVersion != "v0.9.1" {
+		t.Errorf("maint_helper_version = %q", cp.MaintHelperVersion)
+	}
 	if protocol.MaintHelperPresent != maint.Present {
 		t.Error("maint and protocol disagree")
 	}
