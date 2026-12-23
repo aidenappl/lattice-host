@@ -162,9 +162,9 @@ func TestBuildUserData(t *testing.T) {
 		t.Fatal("must start with #cloud-config")
 	}
 	var doc struct {
-		Users      []any `yaml:"users"`
+		Users      []any               `yaml:"users"`
 		WriteFiles []map[string]string `yaml:"write_files"`
-		Runcmd [][]string `yaml:"runcmd"`
+		Runcmd     [][]string          `yaml:"runcmd"`
 	}
 	if err := yaml.Unmarshal([]byte(ud), &doc); err != nil {
 		t.Fatalf("build user-data is not YAML: %v\n%s", err, ud)
