@@ -39,7 +39,11 @@ if (-not $SwitchName) { throw 'no External switch; pass -SwitchName' }
 $base = 'https://cloud-images.ubuntu.com/noble/current'
 $imgName = 'noble-server-cloudimg-amd64.img'
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
-$sums = [string](Invoke-WebRequest "$base/SHA256SUMS" -UseBasicParsing).Content
+# Windows PowerShell 5.1 returns .Content as byte[] unless the server sends a
+# text/* type, and [string] on a byte[] joins the numbers ("56 98 51 ..."):
+# decode the raw bytes instead.
+$sumsResp = Invoke-WebRequest "$base/SHA256SUMS" -UseBasicParsing
+$sums = if ($sumsResp.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($sumsResp.Content) } else { [string]$sumsResp.Content }
 if ($sums -notmatch ('(?m)^([0-9a-f]{64}) \*?' + [regex]::Escape($imgName) + '\s*$')) { throw "$imgName not in SHA256SUMS" }
 $want = $Matches[1]
 $cache = Join-Path $WorkDir $imgName
