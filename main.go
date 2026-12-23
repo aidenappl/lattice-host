@@ -29,6 +29,7 @@ import (
 	"github.com/aidenappl/lattice-host/diskconv"
 	"github.com/aidenappl/lattice-host/env"
 	"github.com/aidenappl/lattice-host/hyperv"
+	"github.com/aidenappl/lattice-host/imagebuild"
 	"github.com/aidenappl/lattice-host/imagestore"
 	"github.com/aidenappl/lattice-host/pdh"
 	"github.com/aidenappl/lattice-host/protocol"
@@ -203,6 +204,13 @@ func runAgent(ctx context.Context) error {
 			a.Writers[cmd] = wo.Handle
 		}
 	}
+	if cfg.Writable(protocol.ModuleImagesBuild) {
+		// Golden-image rebuild (APL-928): shares the maintenance lock, so a
+		// build and a Windows maintenance command never overlap.
+		ib := &imagebuild.Builder{Run: ps.PowerShell{Timeout: imagebuild.Timeout}, PS: ps.PowerShell{}, Exe: exePath(),
+			BuildDir: cfg.BuildDir, AgentDir: env.Dir(), Lock: wo.Lock, Refresh: func() { a.Refresh("capacity") }}
+		a.Writers[protocol.MsgImageBuild] = ib.Handle
+	}
 	if cfg.Writable(protocol.ModuleHyperV) {
 		// Only now does anything here change the host (APL-930).
 		con := console.New(ctx, nil)
@@ -221,14 +229,19 @@ func runAgent(ctx context.Context) error {
 	return a.Run(ctx, token)
 }
 
-func newUpdater() *selfupdate.Updater {
+// exePath is this binary, symlinks resolved.
+func exePath() string {
 	exe, err := os.Executable()
 	if err == nil {
 		if p, e := filepath.EvalSymlinks(exe); e == nil {
 			exe = p
 		}
 	}
-	up := selfupdate.New(exe, env.Dir(), env.Version)
+	return exe
+}
+
+func newUpdater() *selfupdate.Updater {
+	up := selfupdate.New(exePath(), env.Dir(), env.Version)
 	up.IsService = service.IsService
 	up.RestartArmed = service.RestartArmed
 	up.Logf = log.Printf

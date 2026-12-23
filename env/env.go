@@ -49,10 +49,14 @@ type Intervals struct {
 type Config struct {
 	APIURL string `yaml:"api_url"`
 	// WritableModules allows write commands per module (hyperv,
-	// windows.updates, windows.licence, windows.reboot, agent.update). Empty by default:
+	// windows.updates, windows.licence, windows.reboot, agent.update, images.build). Empty by default:
 	// the agent is read-only until an operator on the host opts in.
 	WritableModules []string  `yaml:"writable_modules"`
 	Intervals       Intervals `yaml:"intervals"`
+	// BuildDir is where image_build caches the cloud image and builds
+	// (needs ~10 GB free; the service account needs modify). Default: next
+	// to the host's VirtualHardDiskPath, else <agent dir>\build.
+	BuildDir string `yaml:"build_dir,omitempty"`
 	// ServerID is written by join.
 	ServerID int64 `yaml:"server_id,omitempty"`
 }
@@ -117,7 +121,7 @@ func (c Config) Validate() error {
 }
 
 // KnownModules are the modules writable_modules may name.
-var KnownModules = []string{"hyperv", "windows.updates", "windows.licence", "windows.reboot", "agent.update"}
+var KnownModules = []string{"hyperv", "windows.updates", "windows.licence", "windows.reboot", "agent.update", "images.build"}
 
 // Writable reports whether a module is allowed to change the host.
 func (c Config) Writable(module string) bool { return slices.Contains(c.WritableModules, module) }

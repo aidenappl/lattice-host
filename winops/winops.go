@@ -23,10 +23,12 @@ var Commands = []string{protocol.MsgUpdatesInstall, protocol.MsgLicenceRearm, pr
 // Manager runs them, one at a time per host.
 type Manager struct {
 	PS ps.Executor
-	mu sync.Mutex
+	// Lock is the host's maintenance lock, shared with image_build: one
+	// maintenance command or image build at a time (vm_busy otherwise).
+	Lock *sync.Mutex
 }
 
-func New(exec ps.Executor) *Manager { return &Manager{PS: exec} }
+func New(exec ps.Executor) *Manager { return &Manager{PS: exec, Lock: &sync.Mutex{}} }
 
 type jobError struct {
 	code, step string
@@ -63,11 +65,11 @@ func (m *Manager) Handle(ctx context.Context, kind string, payload json.RawMessa
 		}
 		report(s)
 	}
-	if !m.mu.TryLock() {
-		send("", protocol.JobFailed, nil, fail(protocol.ErrBusy, "", "another maintenance command is running"))
+	if !m.Lock.TryLock() {
+		send("", protocol.JobFailed, nil, fail(protocol.ErrBusy, "", "another maintenance command or an image build is running"))
 		return
 	}
-	defer m.mu.Unlock()
+	defer m.Lock.Unlock()
 	progress := func(step string) { send(step, protocol.JobRunning, nil, nil) }
 
 	var detail map[string]any

@@ -1,7 +1,7 @@
-// Package images holds the golden-image build (build.ps1, build seed, scripts)
-// and the worker cloud-init seed templates;
-// this test checks the seed contract lattice-api fills (AGENTS.md).
 package images
+
+// These tests check the seed contract lattice-api fills (AGENTS.md) and the
+// image build files.
 
 import (
 	"encoding/base64"
@@ -221,6 +221,34 @@ func TestBuildUserData(t *testing.T) {
 	for _, must := range []string{"LATTICE_BUILD_OK", "SHA256SUMS", "image convert", "image seed-iso", "image import", "MicrosoftUEFICertificateAuthority", "finally"} {
 		if !strings.Contains(string(ps1), must) {
 			t.Errorf("build.ps1 lacks %q", must)
+		}
+	}
+}
+
+// image_build runs the copy embedded in lattice-host.exe: it must be
+// byte-identical to the repo files and include everything build.ps1 reads
+// through $PSScriptRoot.
+func TestEmbeddedBuildFiles(t *testing.T) {
+	ps1, err := os.ReadFile("ubuntu-2404/build.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"build.ps1"}
+	for _, m := range regexp.MustCompile(`\$PSScriptRoot\\([A-Za-z0-9_.\\-]+)`).FindAllStringSubmatch(string(ps1), -1) {
+		want = append(want, strings.ReplaceAll(m[1], `\`, "/"))
+	}
+	if len(want) < 4 {
+		t.Fatalf("build.ps1 references only %v", want)
+	}
+	for _, rel := range want {
+		emb, err := Build.ReadFile(BuildRoot + "/" + rel)
+		if err != nil {
+			t.Errorf("%s is not embedded: %v", rel, err)
+			continue
+		}
+		repo, _ := os.ReadFile("ubuntu-2404/" + rel)
+		if string(emb) != string(repo) {
+			t.Errorf("%s: embedded copy differs from the repo", rel)
 		}
 	}
 }

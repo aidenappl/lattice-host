@@ -1,4 +1,3 @@
-#Requires -RunAsAdministrator
 <#
   Builds the ubuntu-2404 golden image on this Hyper-V host from Ubuntu's own
   cloud image (APL-928) and registers it with lattice-host. No SSH, no
@@ -7,6 +6,11 @@
 
     powershell -ExecutionPolicy Bypass -File images\ubuntu-2404\build.ps1 [-SwitchName External] [-WorkDir D:\Lattice\build] [-RunnerRef latest]
 
+  Normally Lattice runs it: image_build (module images.build) extracts the
+  copy embedded in lattice-host.exe and passes -LatticeHost. By hand, run it
+  as an administrator; the agent's service account needs Hyper-V
+  Administrators and modify on -WorkDir.
+
   Success needs the line LATTICE_BUILD_OK on the console; anything else exits
   1 with the last 40 console lines. The build VM is always removed.
 #>
@@ -14,19 +18,30 @@ param(
   [string]$SwitchName,
   [string]$WorkDir = 'D:\Lattice\build',
   [string]$RunnerRef = 'latest',
-  [int]$TimeoutMinutes = 40
+  [int]$TimeoutMinutes = 40,
+  [string]$LatticeHost
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest is 10x slower with the progress bar
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $utf8 = New-Object Text.UTF8Encoding $false
 function Say([string]$m) { Write-Host ('[{0:HH:mm:ss}] {1}' -f (Get-Date), $m) }
-function LH { & $script:lh @args; if ($LASTEXITCODE -ne 0) { throw "lattice-host $($args[0]) $($args[1]) failed ($LASTEXITCODE)" } }
+# Native commands run with EAP=Continue: under EAP=Stop, Windows PowerShell 5.1
+# turns a native command's stderr (image import's progress) into a
+# terminating NativeCommandError whenever its own stderr is redirected (agent,
+# agent-ssh). Success is the exit code, never the stream.
+function LH {
+  $eap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try { & $script:lh @args 2>&1 | ForEach-Object { Write-Host "$_" } } finally { $ErrorActionPreference = $eap }
+  if ($LASTEXITCODE -ne 0) { throw "lattice-host $($args[0]) $($args[1]) failed ($LASTEXITCODE)" }
+}
 function ReadLF([string]$p) { [IO.File]::ReadAllText($p) -replace "`r`n", "`n" }   # a CRLF checkout must not reach bash
 function StripConsole([string]$l) { ($l -replace "\x1b\[[0-9;?]*[A-Za-z]", '' -replace "`r", '').Trim() }
 
 if ($RunnerRef -notmatch '^(latest|v\d+\.\d+\.\d+)$') { throw "-RunnerRef must be latest or vX.Y.Z" }
-$lh = (Get-Command lattice-host.exe -ErrorAction SilentlyContinue).Source
+$lh = $LatticeHost
+if (-not $lh) { $lh = (Get-Command lattice-host.exe -ErrorAction SilentlyContinue).Source }
 if (-not $lh) {
   $svc = Get-CimInstance Win32_Service -Filter "Name='LatticeHost'"
   if ($svc) { $lh = ($svc.PathName -replace '^"([^"]+)".*$', '$1' -replace '^(\S+\.exe).*$', '$1') }
@@ -139,8 +154,16 @@ if (-not $ok) {
 }
 
 Say 'LATTICE_BUILD_OK; compacting'
-Mount-VHD -Path $vhdx -ReadOnly
-try { Optimize-VHD -Path $vhdx -Mode Full } finally { Dismount-VHD -Path $vhdx }
+# Full compaction needs the disk mounted read-only, which needs an
+# administrator; the agent's virtual account falls back to Quick. Compaction
+# only saves space, so it never fails the build.
+try {
+  Mount-VHD -Path $vhdx -ReadOnly
+  try { Optimize-VHD -Path $vhdx -Mode Full } finally { Dismount-VHD -Path $vhdx }
+} catch {
+  Say "full compaction unavailable ($($_.Exception.Message)); trying quick"
+  try { Optimize-VHD -Path $vhdx -Mode Quick } catch { Say "compaction skipped: $($_.Exception.Message)" }
+}
 LH image import $vhdx --name ubuntu-2404 --os 'Ubuntu 24.04 LTS' --version $version
 LH image verify ubuntu-2404
 Remove-Item -Force $vhdx, "$dir\seed.iso"

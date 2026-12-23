@@ -168,3 +168,14 @@ func TestOnConnectedAfterRegistration(t *testing.T) {
 		t.Fatal("never ran")
 	}
 }
+
+// image_build needs images.build in writable_modules (APL-928).
+func TestImageBuildNeedsImagesBuildModule(t *testing.T) {
+	a := newAgent("hyperv", "agent.update")
+	s := &sink{}
+	a.handle(s, protocol.Incoming{Type: protocol.MsgImageBuild, CommandID: "c", Payload: json.RawMessage(`{"job_id":"b1","image":"ubuntu-2404"}`)})
+	st := s.sent[0].Payload.(protocol.JobStatus)
+	if st.Error != protocol.ErrModuleNotWritable || st.Detail["module"] != "images.build" || st.JobID != "b1" {
+		t.Errorf("image_build without images.build: %+v", st)
+	}
+}
