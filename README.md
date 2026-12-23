@@ -11,12 +11,12 @@ Lattice agent for Windows Server / Hyper-V parent hosts: reports inventory, metr
 `lattice-host` runs as the `LatticeHost` Windows service on a Hyper-V host. It dials out to lattice-api over a WebSocket and sends:
 
 - **metrics** every 15 s: hypervisor CPU, memory, disks, NICs, virtual switches, per-VM CPU/memory/disk/NIC
-- **capacity** every 60 s: VMs (with their Lattice VM id from Notes), volumes, switches, images (registered with `lattice-host image import`; built monthly with `images/ubuntu-2404/build.ps1`; see AGENTS.md "Golden image")
+- **capacity** every 60 s: VMs (with their Lattice VM id from Notes), volumes, switches, images (registered with `lattice-host image import`; rebuilt monthly by Lattice with `image_build` (module `images.build`, runs the embedded `images/ubuntu-2404/build.ps1`); see AGENTS.md "Golden image")
 - **inventory** at start, hourly and on change: hardware, firmware, disks, NICs, OS, Hyper-V settings
 - **health** every 15 min: disk health and wear, WHEA, unexpected shutdowns, NTFS/disk errors, VSS writers, time drift, Hyper-V services, VM heartbeats, checkpoint age, storage overprovisioning, certificates
 - **updates** every 6 h: pending Windows updates and history, pending reboot, licence (eval expiry, rearms left), Defender
 
-By default it changes nothing on the host. With `hyperv` in `writable_modules` (set on the host in `host.yaml`) it also builds and manages Lattice worker VMs: create from a golden image with a NoCloud seed, start, stop, resize, delete and serial console, only ever on VMs marked `lattice-vm:<id>`. Likewise `windows.updates`, `windows.licence` and `windows.reboot` enable installing Windows updates, rearming an evaluation licence and a planned reboot, each step sent by Lattice's patch flow, and `agent.update` lets Lattice upgrade the agent itself (`host_update`: download a release, verify its checksum, swap, restart, roll back if the new version doesn't connect within 5 min). Anything not listed is refused (`module_not_writable`).
+By default it changes nothing on the host. With `hyperv` in `writable_modules` (set on the host in `host.yaml`) it also builds and manages Lattice worker VMs: create from a golden image with a NoCloud seed, start, stop, resize, delete and serial console, only ever on VMs marked `lattice-vm:<id>`. Likewise `windows.updates`, `windows.licence` and `windows.reboot` enable installing Windows updates, rearming an evaluation licence and a planned reboot, each step sent by Lattice's patch flow, `images.build` lets Lattice rebuild the golden image on the host (`image_build`, progress streamed while it runs), and `agent.update` lets Lattice upgrade the agent itself (`host_update`: download a release, verify its checksum, swap, restart, roll back if the new version doesn't connect within 5 min). Anything not listed is refused (`module_not_writable`).
 
 ## Role in the appleby.cloud ecosystem
 
@@ -66,15 +66,17 @@ client/       join + outbound WebSocket
 agent/        schedule and command handling
 hyperv/       vm_* write commands (opt-in module)
 winops/       updates_install, licence_rearm, host_reboot (opt-in modules)
+imagebuild/   image_build: runs the embedded golden-image build (opt-in module images.build)
 console/      VM serial console capture
 seed/         NoCloud seed ISO writer
 diskconv/     qcow2 → VHD for `image convert` (no qemu-img on the host)
 imagestore/   golden image registry (image import/list/verify)
-images/       golden-image build (build.ps1, from Ubuntu's cloud image) + cloud-init seed templates for worker VMs
+images/       golden-image build (build.ps1, from Ubuntu's cloud image; embedded in the binary for image_build) + cloud-init seed templates for worker VMs
 collectors/   capacity, metrics, inventory, health, updates (+ testdata fixtures)
 ps/ pdh/      PowerShell executor and PDH sampler interfaces
 secret/       DPAPI-sealed host token
 service/      Windows service
+selfupdate/   host_update: agent self-update with rollback (opt-in module agent.update)
 ```
 
 ## Deployment

@@ -16,6 +16,7 @@ What it does **not** own: anything Docker (`lattice-runner` runs inside the Linu
 | `windows.licence` | `licence_rearm` | built (APL-931) |
 | `windows.reboot` | `host_reboot` | built (APL-931) |
 | `agent.update` | `host_update` | built (APL-1024) |
+| `images.build` | `image_build` | built (APL-928) |
 
 There is no arbitrary-command endpoint, and there never will be.
 
@@ -33,7 +34,7 @@ There is no arbitrary-command endpoint, and there never will be.
 
 ```
 main.go            CLI: join, service install|uninstall|start|stop, run, collect --once --json, version
-env/               host.yaml (api_url, writable_modules, intervals), the agent dir, Version (set by -ldflags)
+env/               host.yaml (api_url, writable_modules, intervals, build_dir), the agent dir, Version (set by -ldflags)
 protocol/          the wire contract, mirroring lattice-api socket/host_protocol.go field for field
 client/            join (POST /api/hosts/join) and the WebSocket with jittered reconnect
 agent/             collection schedule, payload replay on reconnect, command handling (refresh / write / refuse)
@@ -43,13 +44,14 @@ console/           COM1 capture per managed VM (named pipe → rolling buffer), 
 seed/              NoCloud seed ISO writer (ISO 9660 + Joliet, label CIDATA), pure Go
 diskconv/          qcow2 (Ubuntu cloud image) to fixed VHD, pure Go, for `image convert`
 imagestore/        golden image registry: import (copy + sha256), list, verify, prune to 2 per name
-images/ubuntu-2404/  build.ps1 + build/user-data.tmpl (golden-image build), provision/cleanup scripts, cloud-init/ worker seed templates (images_test.go checks the seed contract and the build seed)
+images/ubuntu-2404/  build.ps1 + build/user-data.tmpl (golden-image build; embedded in the binary by images/embed.go), provision/cleanup scripts, cloud-init/ worker seed templates (images_test.go checks the seed contract and the build seed)
 collectors/        capacity, metrics, inventory, health, updates; PowerShell scripts in scripts.go
   testdata/        PowerShell 5.1 output fixtures the tests replay
-ps/                Executor interface, the real PowerShell executor, Fake, List[T] for PS's array quirk
+ps/                Executor interface, the real PowerShell executor, Fake, List[T] for PS's array quirk; FileRunner (RunFile: a .ps1 with streamed output lines)
 pdh/               Sampler interface; native PDH on Windows, a stub elsewhere, Fake for tests
 secret/            host token storage: DPAPI (machine scope) on Windows, a 0600 file elsewhere
 service/           Windows service install/run (restart-on-failure recovery actions), RestartArmed; stubs off Windows
+imagebuild/        images.build: image_build (extract the embedded build files, run build.ps1, stream progress, report)
 selfupdate/        agent.update: host_update (download, verify, swap, restart via SCM recovery), pending-update marker, rollback
 .github/workflows/ pr.yml (checks), release.yml (patch release on every push to main)
 ```
@@ -143,13 +145,22 @@ One PowerShell collector runs at a time (`agent.psMu`). Budget: under 1 % CPU an
 
 **Golden image (`images/ubuntu-2404/`, APL-928).** Built on a Hyper-V host by `build.ps1` from **Ubuntu's own cloud image**: no installer, no SSH, no GRUB typing, no KVP (the old Packer `hyperv-iso` build timed out on SSH twice on Sterling and was removed). The result: Ubuntu 24.04 LTS, Gen 2, Secure Boot template MicrosoftUEFICertificateAuthority, Docker CE, lattice-runner built from its latest release tag into `/opt/lattice-runner` with its systemd unit installed **but not enabled and with no `.env`** (the unit is byte-identical to lattice-runner `cmd/setup.go` `serviceTemplate`; a test checks this when the runner repo is checked out next to this one), Go (the runner's `update.sh` rebuilds from source), `linux-tools-virtual`/`linux-cloud-tools-virtual` (its `hv-kvp-daemon` reports the guest IP to the host; `hyperv-daemons` is Debian's name and does not exist on Ubuntu 24.04), cloud-init limited to `datasource_list: [ NoCloud, None ]` (`/etc/cloud/cloud.cfg.d/99-lattice.cfg`, so it wins over the cloud image's `90_dpkg.cfg`) with growpart/resize_rootfs, serial console on ttyS0 (115200) and a getty there, snapd and `systemd-networkd-wait-online` off for a fast first boot. `cleanup.sh` leaves a pristine first boot: `.env`, SSH host keys, dbus machine-id, cloud-init's netplan file, any `ubuntu` user and apt lists removed, then `cloud-init clean --logs --seed --machine-id`.
 
-How `build.ps1` works (run as administrator; ~10 GB free in `-WorkDir`):
+**Monthly rebuild, via Lattice (`imagebuild/`, module `images.build`).** `image_build {job_id, image: "ubuntu-2404", runner_ref?: "latest"|"vX.Y.Z"}` runs the build below on the host; no agent-ssh session.
+
+- `build.ps1`, `build/user-data.tmpl`, `scripts/provision.sh` and `scripts/cleanup.sh` are embedded in lattice-host.exe (`images.Build`, go:embed; a test checks they equal the repo files and cover every `$PSScriptRoot` path build.ps1 reads), so a build always uses the scripts of the running agent version. They are extracted to a fresh `src-*` directory under the build dir and deleted afterwards.
+- **Build dir:** `build_dir` in host.yaml (optional; Sterling: `D:\Lattice\build`, C: is small), else `lattice-build` beside the host's `VirtualHardDiskPath` (`D:\Hyper-V\Virtual Hard Disks` → `D:\Hyper-V\lattice-build`), else `C:\ProgramData\Lattice\build`. It holds the cached cloud image and each build's folder and console log; ~10 GB free, and the service account needs modify on it.
+- Runs `powershell.exe -File build.ps1 -WorkDir <dir> -RunnerRef <ref> -LatticeHost <this exe> -TimeoutMinutes 40` (`ps.RunFile`, 60 min overall), streaming its output. Every `Say` line (`[HH:mm:ss] …`) is progress: `host_job_status` running, step `build`, detail `{line}` plus `{minutes, state}` for the per-minute lines, **at most one every 15 s**, credentials redacted with vm_console's redactor. Reports go to whichever socket is live, so a reconnect mid-build loses nothing.
+- **Succeeded:** detail `{image, version, build_dir, runner_ref, minutes}`, then a capacity refresh so the new image shows in `host_capacity`. **Failed** `image_build_failed`: detail `{message, console}`, `console` being the last 40 build-VM console lines build.ps1 dumps (or the last 40 output lines when it failed before the VM), redacted. `bad_request` for another image or a bad runner_ref.
+- One at a time, and never alongside a Windows maintenance command: image_build and `winops` share one lock (`vm_busy` either way); `host_update` refuses while a build runs.
+- The service account needs Hyper-V Administrators (it has it for capacity) and modify on the build dir. Full compaction needs an administrator (it mounts the VHDX); otherwise build.ps1 falls back to `Optimize-VHD -Mode Quick` and never fails a build over compaction.
+
+How `build.ps1` works (~10 GB free in `-WorkDir`; by hand, run it as an administrator):
 
 1. Downloads `noble-server-cloudimg-amd64.img` from `cloud-images.ubuntu.com/noble/current`, checks it against that directory's `SHA256SUMS` (over HTTPS; the GPG signature is not checked) and caches it in `-WorkDir`.
 2. `lattice-host image convert` turns the qcow2 into a fixed VHD in pure Go (`diskconv/`; no third-party `qemu-img` on the host), `Convert-VHD` makes it a dynamic VHDX (1 MB blocks), `Resize-VHD` grows it to 16 GB (growpart fills it on the build boot).
 3. `build/user-data.tmpl` is rendered like the worker seed (each `{{name}}` → JSON string): `write_files` puts `provision.sh`, `cleanup.sh` (base64 from the checkout, CRLF normalised) and `build.sh` in `/root`; `runcmd` runs `build.sh <runner ref> <image version>`, which logs to `/dev/ttyS0`, then prints `LATTICE_BUILD_OK` or `LATTICE_BUILD_FAILED provision|cleanup` and powers off. `users: []`, no SSH. `lattice-host image seed-iso` writes the CIDATA ISO.
 4. A Gen 2 VM `lattice-image-build-<yyyyMMddHHmm>` (2 vCPU, 4 GB static, Secure Boot MicrosoftUEFICertificateAuthority, the disk, the seed DVD, the switch, COM1 → `\\.\pipe\<vmname>`) starts; a background runspace copies the pipe into `<WorkDir>\<vmname>\build-console.log`. One progress line a minute (minutes, state, last console line) until the VM is Off or `-TimeoutMinutes` (40) pass.
-5. The VM is always removed (`finally`). Success needs a `LATTICE_BUILD_OK` line; otherwise exit 1 with the last 40 console lines (the log is kept, the disk deleted). On success: `Optimize-VHD -Mode Full` (mounted read-only), `image import --name ubuntu-2404 --os "Ubuntu 24.04 LTS" --version <yyyy.MM.dd>`, `image verify`.
+5. The VM is always removed (`finally`). Success needs a `LATTICE_BUILD_OK` line; otherwise exit 1 with the last 40 console lines (the log is kept, the disk deleted). On success: `Optimize-VHD -Mode Full` (mounted read-only; Quick, or skipped, without the rights), `image import --name ubuntu-2404 --os "Ubuntu 24.04 LTS" --version <yyyy.MM.dd>`, `image verify`.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File images\ubuntu-2404\build.ps1 [-SwitchName External] [-WorkDir D:\Lattice\build] [-RunnerRef latest|vX.Y.Z]
@@ -157,9 +168,9 @@ lattice-host image list      # what host_capacity reports
 lattice-host image verify    # re-hash against the manifests
 ```
 
-The script finds `lattice-host.exe` on PATH or from the LatticeHost service, and the first External switch when `-SwitchName` is omitted. `internal/pscheck` parses it with pwsh in CI (every `*.ps1` in the repo).
+The script uses `-LatticeHost` (image_build passes the agent's own exe), else `lattice-host.exe` on PATH or from the LatticeHost service, and the first External switch when `-SwitchName` is omitted. Native commands (`lattice-host image …`) run with `$ErrorActionPreference = 'Continue'` and are judged by `$LASTEXITCODE`: under `Stop`, Windows PowerShell 5.1 turns their stderr into a terminating error whenever its own stderr is redirected (the agent, agent-ssh). `internal/pscheck` parses it with pwsh in CI (every `*.ps1` in the repo).
 
-`image import` copies the VHDX to `images\<name>\<name>-<version>.vhdx` (version defaults to the file's date, `YYYY.MM.DD`), hashing as it copies, then atomically replaces `manifest.json` (`name`, `os`, `version`, `path`, `sha256`, `size_bytes`, `built_at`) and keeps only the current and previous file. Clones are full copies, so replacing an image never affects existing VMs. **Rebuild monthly** (security updates; the first boot doesn't run `apt upgrade`), and whenever lattice-runner ships a release that new workers must start on; `POST /images/build` from the API comes later. `noble/current` always serves the latest 24.04 cloud image, so a monthly `build.ps1` run picks up the point releases and security updates.
+`image import` copies the VHDX to `images\<name>\<name>-<version>.vhdx` (version defaults to the file's date, `YYYY.MM.DD`), hashing as it copies, then atomically replaces `manifest.json` (`name`, `os`, `version`, `path`, `sha256`, `size_bytes`, `built_at`) and keeps only the current and previous file. Clones are full copies, so replacing an image never affects existing VMs. **Rebuild monthly** (security updates; the first boot doesn't run `apt upgrade`), and whenever lattice-runner ships a release that new workers must start on: send `image_build` from Lattice (by hand, `build.ps1` still works). `noble/current` always serves the latest 24.04 cloud image, so a monthly build picks up the point releases and security updates.
 
 **Seed contract (what lattice-api fills for `vm_create`).** Templates are in `images/ubuntu-2404/cloud-init/`. Every `{{name}}` is replaced by the **JSON encoding** of its value (strings become quoted strings, lists become arrays). JSON is valid YAML, so no value can break out of its field, and the runner's settings reach `.env` as separate argv elements, never through a shell string.
 
@@ -178,7 +189,7 @@ The script finds `lattice-host.exe` on PATH or from the LatticeHost service, and
 
 The "runner join" is the user-data `runcmd`: write `/opt/lattice-runner/.env` (mode 0600) with `ORCHESTRATOR_URL`, `WORKER_TOKEN`, `WORKER_NAME`, then `systemctl enable --now lattice-runner.service`. cloud-init keeps user-data root-only under `/var/lib/cloud`, and the seed ISO stays attached; treat the token as single-use and have the API rotate it once the runner connects.
 
-**Windows maintenance (`winops/`, APL-931).** The API plans, drains workers and shuts VMs down; the host does only the single local step it is sent, one maintenance command at a time (`vm_busy` otherwise). Each needs its own module in `writable_modules`.
+**Windows maintenance (`winops/`, APL-931).** The API plans, drains workers and shuts VMs down; the host does only the single local step it is sent, one maintenance command at a time, and not during an image build (`vm_busy` otherwise; the lock is shared with `image_build`). Each needs its own module in `writable_modules`.
 
 - **`updates_install`** (`windows.updates`) `{job_id, ids?}`: steps `search` → `install` through the Windows Update Agent COM API. Installs exactly the given update ids (from `host_updates.pending`), or every pending software update when `ids` is empty; updates that need user input are skipped (`detail.skipped_interactive`), unknown ids listed in `detail.not_pending`. **Never reboots**: `detail.reboot_required` tells the API to send `host_reboot`. Detail `installed[]`/`failed[]` with `{id, title, result, hresult}`; any failure fails the job. `nothing_to_install` when nothing matches. PowerShell timeout 3 h.
 - **`licence_rearm`** (`windows.licence`) `{job_id}`: refused with `licence_not_eval` unless the licence name/description says evaluation, `no_rearms_left` at zero; then `SoftwareLicensingService.ReArmWindows` (step `rearm`). Takes effect after a reboot; verify the new expiry in the next `host_updates.licence`.
@@ -202,7 +213,7 @@ The "runner join" is the user-data `runcmd`: write `/opt/lattice-runner/.env` (m
 - **Hyper-V Administrators**: `Get-VM` (and, with `hyperv` writable, creating and changing VMs), `Get-VHD`, `Get-VMSwitch`, `Get-VMHost`, checkpoints, integration services
 - **Performance Monitor Users**: PDH counters, including the Hyper-V ones
 - **Event Log Readers**: the WHEA, Kernel-Power and disk events
-- Read access to `C:\ProgramData\Lattice` and write access to its `logs`, `jobs`, `state.json`, `images` and `update-pending.json`; with `agent.update` writable, modify on the install dir (`C:\Program Files\Lattice Host`); with `hyperv` writable, modify on the VM storage path (the host's VirtualHardDiskPath or the `storage_path` the API sends) (the installer sets the ACL: SYSTEM and Administrators full, the service account modify)
+- Read access to `C:\ProgramData\Lattice` and write access to its `logs`, `jobs`, `state.json`, `images` and `update-pending.json`; with `agent.update` writable, modify on the install dir (`C:\Program Files\Lattice Host`); with `images.build` writable, modify on the build dir (`build_dir`, see Golden image); with `hyperv` writable, modify on the VM storage path (the host's VirtualHardDiskPath or the `storage_path` the API sends) (the installer sets the ACL: SYSTEM and Administrators full, the service account modify)
 
 Not granted, so these report `unknown` or a fallback when run by the service: `vssadmin` (Administrators only) → `vss.writers` unknown; `Get-BitLockerVolume` → `bitlocker: unknown`; `Get-StorageReliabilityCounter` may need Administrators on some drivers → `disk.reliability` unknown. Run `collect --once --json` as an administrator to see everything. Never run the service as LocalSystem or as a domain admin.
 
