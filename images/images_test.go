@@ -148,6 +148,12 @@ func TestNoSecretsBakedIn(t *testing.T) {
 	}
 	// Debian package names that Ubuntu 24.04 does not have: apt fails the
 	// whole build on them (hyperv-daemons did, on the first cloud-image build).
+	// cloud-init runs the build with no HOME: Go needs its paths spelled out.
+	for _, must := range []string{"HOME=/root", "GOMODCACHE=", "GOCACHE="} {
+		if !strings.Contains(cfg, must) {
+			t.Errorf("provision.sh must export %s (cloud-init runcmd has no HOME)", must)
+		}
+	}
 	for _, bad := range []string{"hyperv-daemons"} {
 		if regexp.MustCompile(`apt-get install[^\n]*(\\\n[^\n]*)*\b` + regexp.QuoteMeta(bad) + `\b`).MatchString(cfg) {
 			t.Errorf("provision.sh installs %q, which Ubuntu 24.04 does not ship", bad)

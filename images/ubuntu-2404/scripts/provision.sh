@@ -5,6 +5,10 @@
 # with the NoCloud datasource only, serial console on ttyS0, growpart.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+# cloud-init's runcmd gives no HOME, and Go derives GOPATH, GOMODCACHE and
+# GOCACHE from it ("module cache not found" on the first cloud-image build).
+# These are the paths the build step removes afterwards.
+export HOME=/root GOPATH=/root/go GOMODCACHE=/root/go/pkg/mod GOCACHE=/root/.cache/go-build
 RUNNER_REPO="aidenappl/lattice-runner"
 
 apt-get update
