@@ -18,9 +18,28 @@ import (
 	"github.com/aidenappl/lattice-host/ps"
 )
 
-// Elevated reports whether this process has an elevated (administrator or
-// LocalSystem) token.
-func Elevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
+// Elevated reports whether this process can do administrator work itself:
+// it runs as LocalSystem, or its token has BUILTIN\Administrators enabled.
+//
+// It must not use Token.IsElevated: that reports TokenIsElevated, which is
+// true for every full (non-UAC-filtered) token, and a service's token is
+// never filtered. NT SERVICE\LatticeHost, which is not an admin, reported
+// elevated and so ran the Windows Update search in-process (access denied)
+// instead of through the helper (v0.0.15 on Sterling).
+func Elevated() bool {
+	tok := windows.GetCurrentProcessToken()
+	if u, err := tok.GetTokenUser(); err == nil && u.User.Sid.IsWellKnown(windows.WinLocalSystemSid) {
+		return true
+	}
+	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		return false
+	}
+	// Token(0): CheckTokenMembership on the effective token, where a
+	// UAC-filtered admin's Administrators group is deny-only (not a member).
+	member, err := windows.Token(0).IsMember(admins)
+	return err == nil && member
+}
 
 func schtasks(ctx context.Context, args ...string) error {
 	exe := filepath.Join(os.Getenv("SystemRoot"), "System32", "schtasks.exe")
