@@ -30,6 +30,8 @@ const (
 	MsgVMDelete       = "vm_delete"
 	MsgVMConsole      = "vm_console"
 	MsgVMSeedDetach   = "vm_seed_detach"
+	MsgVMAdopt        = "vm_adopt"
+	MsgVMRelease      = "vm_release"
 	MsgUpdatesInstall = "updates_install"
 	MsgLicenceRearm   = "licence_rearm"
 	MsgHostReboot     = "host_reboot"
@@ -58,6 +60,8 @@ var CommandModule = map[string]string{
 	MsgVMDelete:       ModuleHyperV,
 	MsgVMConsole:      ModuleHyperV,
 	MsgVMSeedDetach:   ModuleHyperV,
+	MsgVMAdopt:        ModuleHyperV,
+	MsgVMRelease:      ModuleHyperV,
 	MsgUpdatesInstall: ModuleWindowsUpdates,
 	MsgLicenceRearm:   ModuleWindowsLicence,
 	MsgHostReboot:     ModuleWindowsReboot,
@@ -552,6 +556,19 @@ type VMConsole struct {
 	Lines       int    `json:"lines,omitempty"`
 }
 
+// VMAdopt is vm_adopt and vm_release (APL-1369): they only change the Notes
+// of an existing VM, addressed by its Hyper-V id (a GUID). vm_adopt adds
+// "lattice-vm:<lattice_vm_id>" and keeps the rest of the Notes; the same
+// marker again succeeds with detail.already_adopted, another id's marker
+// fails vm_already_adopted. vm_release removes exactly that marker (detail
+// released false when it was not there). Neither starts, stops or changes
+// the VM itself. Detail {hv_id, vm_name, state}.
+type VMAdopt struct {
+	JobID       string `json:"job_id"`
+	HVID        string `json:"hv_id"`
+	LatticeVMID int64  `json:"lattice_vm_id"`
+}
+
 // vm_create step names, in order, as reported in host_job_status.step.
 const (
 	StepCloneImage = "clone_image"
@@ -571,6 +588,8 @@ const (
 	ErrNoImage    = "image_not_found"
 	ErrStepFailed = "step_failed"
 	ErrBusy       = "vm_busy"
+	// ErrAlreadyAdopted: vm_adopt found another Lattice id's marker on the VM.
+	ErrAlreadyAdopted = "vm_already_adopted"
 )
 
 // --- Windows maintenance commands (APL-931). The API plans, drains and

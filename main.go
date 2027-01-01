@@ -405,6 +405,8 @@ func runAgent(ctx context.Context) error {
 		// Only now does anything here change the host (APL-930).
 		con := console.New(ctx, nil)
 		hv := hyperv.New(ps.PowerShell{Timeout: 30 * time.Minute}, env.Dir(), con)
+		// vm_adopt/vm_release: show the new marker in host_capacity at once.
+		hv.Refresh = func() { a.Refresh("capacity") }
 		for _, cmd := range hyperv.Commands {
 			a.Writers[cmd] = hv.Handle
 		}

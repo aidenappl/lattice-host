@@ -1,5 +1,7 @@
 // Package hyperv runs the Hyper-V write commands (vm_create, vm_start,
-// vm_stop, vm_resize, vm_delete, vm_console) for APL-930. It only acts on
+// vm_stop, vm_resize, vm_delete, vm_console) for APL-930, and vm_adopt /
+// vm_release (APL-1369), which only add or remove that marker in an existing
+// VM's Notes. It only acts on
 // VMs whose Notes carry "lattice-vm:<id>", keeps a step journal per VM under
 // the agent directory so a create can resume or roll back, and is reached
 // only when "hyperv" is in writable_modules (the agent checks).
@@ -41,8 +43,14 @@ type Manager struct {
 	Now     func() time.Time
 	// CopyFile copies the golden image (swapped in tests).
 	CopyFile func(src, dst string) error
+	// Refresh asks for a capacity collection after vm_adopt/vm_release
+	// changed the Notes, so host_capacity shows it at once (optional).
+	Refresh func()
 
 	locks sync.Map // lattice VM id -> *sync.Mutex
+	// notesMu serialises vm_adopt/vm_release: the per-id lock alone would
+	// let two ids race for one VM.
+	notesMu sync.Mutex
 }
 
 // New builds a manager.
@@ -51,7 +59,8 @@ func New(exec ps.Executor, dir string, con *console.Manager) *Manager {
 }
 
 // Commands are the message types this module handles.
-var Commands = []string{protocol.MsgVMCreate, protocol.MsgVMStart, protocol.MsgVMStop, protocol.MsgVMResize, protocol.MsgVMDelete, protocol.MsgVMConsole, protocol.MsgVMSeedDetach}
+var Commands = []string{protocol.MsgVMCreate, protocol.MsgVMStart, protocol.MsgVMStop, protocol.MsgVMResize, protocol.MsgVMDelete, protocol.MsgVMConsole, protocol.MsgVMSeedDetach,
+	protocol.MsgVMAdopt, protocol.MsgVMRelease}
 
 // jobError carries a protocol error code with its cause.
 type jobError struct {
@@ -133,6 +142,15 @@ func (m *Manager) Handle(ctx context.Context, kind string, payload json.RawMessa
 		var req protocol.VMConsole
 		if err = json.Unmarshal(payload, &req); err == nil {
 			detail, err = m.consoleTail(ctx, req)
+		}
+	case protocol.MsgVMAdopt, protocol.MsgVMRelease:
+		var req protocol.VMAdopt
+		if err = json.Unmarshal(payload, &req); err == nil {
+			if kind == protocol.MsgVMAdopt {
+				detail, err = m.adopt(ctx, req)
+			} else {
+				detail, err = m.release(ctx, req)
+			}
 		}
 	default:
 		err = fail(protocol.ErrUnknownCommand, "unknown command %q", kind)
