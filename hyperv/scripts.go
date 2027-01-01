@@ -92,6 +92,27 @@ if ($vm) {
 [pscustomobject]@{ ok = $true } | ConvertTo-Json -Compress
 `
 
+// scriptGet reads one VM by its Hyper-V id for vm_adopt/vm_release: found
+// false when there is none. It reads only; nothing here changes the VM.
+const scriptGet = `
+$vm = Get-VM -Id $p.hv_id -ErrorAction SilentlyContinue
+if ($vm) {
+  [pscustomobject]@{ found = $true; hv_id = $vm.Id.Guid; name = $vm.Name; state = $vm.State.ToString(); notes = [string]$vm.Notes } | ConvertTo-Json -Compress
+} else {
+  [pscustomobject]@{ found = $false } | ConvertTo-Json -Compress
+}
+`
+
+// scriptSetNotes replaces the Notes only if they still read what Go saw
+// (compare-and-set, so a hand edit in between is never lost) and touches
+// nothing else on the VM.
+const scriptSetNotes = `
+$vm = Get-VM -Id $p.hv_id
+if ([string]$vm.Notes -cne [string]$p.expect) { throw 'the VM Notes changed while Lattice was updating them; retry' }
+Set-VM -VM $vm -Notes ([string]$p.notes)
+[pscustomobject]@{ notes = [string](Get-VM -Id $p.hv_id).Notes } | ConvertTo-Json -Compress
+`
+
 // scriptSeedDetach removes DVD drives holding this VM's seed.iso (DVD drives
 // on SCSI can be removed while a Gen 2 VM runs).
 const scriptSeedDetach = `

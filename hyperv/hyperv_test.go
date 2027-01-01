@@ -78,6 +78,22 @@ func (h *fakeHost) handler(name, script string) (string, error, bool) {
 			return false
 		})
 		return fmt.Sprintf(`{"removed":%d}`, n), nil, true
+	case "vm_get":
+		v := h.vms[str("hv_id")]
+		if v == nil {
+			return `{"found":false}`, nil, true
+		}
+		b, _ := json.Marshal(map[string]any{"found": true, "hv_id": v.HVID, "name": v.Name, "state": v.State, "notes": v.Notes})
+		return string(b), nil, true
+	case "vm_set_notes":
+		// As the script: compare-and-set on the Notes, nothing else changes.
+		v := h.vms[str("hv_id")]
+		if v == nil || v.Notes != str("expect") {
+			return "", errors.New("the VM Notes changed while Lattice was updating them; retry"), true
+		}
+		v.Notes = str("notes")
+		b, _ := json.Marshal(map[string]any{"notes": v.Notes})
+		return string(b), nil, true
 	case "vm_configure", "vm_set_size":
 		return `{"ok":true}`, nil, true
 	case "vm_start":
