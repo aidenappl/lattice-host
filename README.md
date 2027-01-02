@@ -11,7 +11,7 @@ Lattice agent for Windows Server / Hyper-V parent hosts: reports inventory, metr
 `lattice-host` runs as the `LatticeHost` Windows service on a Hyper-V host. It dials out to lattice-api over a WebSocket and sends:
 
 - **metrics** every 15 s: hypervisor CPU, memory, disks, NICs, virtual switches, per-VM CPU/memory/disk/NIC
-- **capacity** every 60 s: VMs (with their Lattice VM id from Notes), volumes, switches, images (registered with `lattice-host image import`; rebuilt monthly by Lattice with `image_build` (module `images.build`, runs the embedded `images/ubuntu-2404/build.ps1`); see AGENTS.md "Golden image")
+- **capacity** every 60 s: VMs (with their Lattice VM id from Notes, and for every VM its guest IPs and MACs from one `Get-VMNetworkAdapter` call), volumes, switches, images (registered with `lattice-host image import`; rebuilt monthly by Lattice with `image_build` (module `images.build`, runs the embedded `images/ubuntu-2404/build.ps1`); see AGENTS.md "Golden image")
 - **inventory** at start, hourly and on change: hardware, firmware, disks, NICs, OS, Hyper-V settings
 - **health** every 15 min: disk health and wear, WHEA, unexpected shutdowns, NTFS/disk errors, VSS writers, time drift, Hyper-V services, VM heartbeats, checkpoint age, storage overprovisioning, certificates
 - **updates** every 6 h: pending Windows updates and history, pending reboot, licence (eval expiry, rearms left), Defender
