@@ -75,6 +75,68 @@ func TestCapacity(t *testing.T) {
 	if len(got.VSwitches) != 1 || len(got.Storage) != 2 || len(got.Images) != 1 || got.Images[0].Name != "ubuntu-2404" {
 		t.Errorf("switches %d storage %d images %+v", len(got.VSwitches), len(got.Storage), got.Images)
 	}
+	// The lone MAC string decodes, fe80:: and the repeat are dropped, and the
+	// off VM's empty lists stay [] on the wire (lattice-api reads them).
+	if len(got.VMs) == 2 {
+		if v := got.VMs[0]; !slices.Equal(v.IPs, []string{"10.15.10.40", "2001:db8::40"}) || !slices.Equal(v.MACs, []string{"00:15:5d:0a:0b:0c"}) {
+			t.Errorf("vm 12 ips %q macs %q", v.IPs, v.MACs)
+		}
+		if v := got.VMs[1]; len(v.IPs) != 0 || !slices.Equal(v.MACs, []string{"00:15:5d:0a:0b:0d", "00:15:5d:0a:0b:0e"}) {
+			t.Errorf("authority ips %q macs %q", v.IPs, v.MACs)
+		}
+	}
+	b, _ := json.Marshal(got.VMs[1])
+	if !strings.Contains(string(b), `"ips":[]`) || !strings.Contains(string(b), `"macs":["00:15:5d:0a:0b:0d","00:15:5d:0a:0b:0e"]`) {
+		t.Errorf("wire = %s", b)
+	}
+}
+
+// A VM whose adapters report nothing (no "ips" key, null, or nothing
+// usable) still sends [] for both, never null.
+func TestCapacityVMWithoutAdapterData(t *testing.T) {
+	for _, vm := range []string{
+		`{"hv_id":"a","name":"old","state":"Off"}`,
+		`{"hv_id":"a","name":"old","state":"Off","macs":null,"ips":null}`,
+		`{"hv_id":"a","name":"old","state":"Off","macs":"000000000000","ips":"fe80::1"}`,
+	} {
+		c := New(&ps.Fake{Outputs: map[string]string{"capacity": `{"vms":` + vm + `}`}}, nil, t.TempDir())
+		got, err := c.Capacity(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(got.VMs)
+		if !strings.Contains(string(b), `"ips":[],"macs":[]`) {
+			t.Errorf("%s → %s", vm, b)
+		}
+	}
+}
+
+func TestGuestIPs(t *testing.T) {
+	for _, tc := range []struct{ in, want []string }{
+		{nil, []string{}},
+		{[]string{"10.0.0.5"}, []string{"10.0.0.5"}},
+		{[]string{"fe80::1", "FE80::215:5dff:fe0a:b0c%12", "febf::1"}, []string{}},
+		{[]string{"fec0::1", "2001:DB8:0:0::40", "::ffff:10.0.0.9"}, []string{"fec0::1", "2001:db8::40", "10.0.0.9"}},
+		{[]string{" 10.0.0.5 ", "10.0.0.5", "", "not-an-ip", "10.0.0.256"}, []string{"10.0.0.5"}},
+		{[]string{"169.254.1.2", "127.0.0.1", "::1"}, []string{"169.254.1.2", "127.0.0.1", "::1"}},
+	} {
+		if got := GuestIPs(tc.in); got == nil || !slices.Equal(got, tc.want) {
+			t.Errorf("GuestIPs(%q) = %#v, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestGuestMACs(t *testing.T) {
+	for _, tc := range []struct{ in, want []string }{
+		{nil, []string{}},
+		{[]string{"00155D0A0B0C"}, []string{"00:15:5d:0a:0b:0c"}},
+		{[]string{"00-15-5D-0A-0B-0D", "00:15:5d:0a:0b:0d", "00155d0a0b0e"}, []string{"00:15:5d:0a:0b:0d", "00:15:5d:0a:0b:0e"}},
+		{[]string{"000000000000", "", "00155D0A0B", "00155D0A0B0G", "00155D0A0B0C0D"}, []string{}},
+	} {
+		if got := GuestMACs(tc.in); got == nil || !slices.Equal(got, tc.want) {
+			t.Errorf("GuestMACs(%q) = %#v, want %q", tc.in, got, tc.want)
+		}
+	}
 }
 
 func TestMetrics(t *testing.T) {
