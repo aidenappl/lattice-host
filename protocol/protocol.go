@@ -451,6 +451,14 @@ type CapacityVM struct {
 	StartupMB   int64  `json:"startup_mb"`
 	AssignedMB  int64  `json:"assigned_mb"`
 	LatticeVMID *int64 `json:"lattice_vm_id"`
+	// IPs are the guest's addresses from its network adapters' KVP data
+	// (integration services), IPv4 and IPv6, link-local fe80:: dropped; MACs
+	// are its adapters' MACs as 00:15:5d:0a:0b:0c. Both cover every VM,
+	// managed or not, and are [] (never null) when there is nothing, e.g. a VM
+	// that is off. lattice-api matches a VM to adopt to its worker by IP
+	// (APL-1369). Absent from agents older than v0.0.18.
+	IPs  []string `json:"ips"`
+	MACs []string `json:"macs"`
 }
 
 type Image struct {

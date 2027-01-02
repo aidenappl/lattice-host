@@ -6,9 +6,11 @@ package collectors
 import (
 	"context"
 	"encoding/json"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -69,7 +71,8 @@ type vmRaw struct {
 	AssignedMB int64              `json:"assigned_mb"`
 	DemandMB   int64              `json:"demand_mb"`
 	Disks      ps.List[vmDiskRaw] `json:"disks"`
-	MACs       ps.List[string]    `json:"macs"`
+	MACs       ps.List[string]    `json:"macs"` // as Hyper-V prints them: 00155D0A0B0C
+	IPs        ps.List[string]    `json:"ips"`
 }
 
 type vmDiskRaw struct {
@@ -134,6 +137,7 @@ func (c *Collector) Capacity(ctx context.Context) (protocol.Capacity, error) {
 		out.VMs = append(out.VMs, protocol.CapacityVM{
 			HVID: v.HVID, Name: v.Name, Notes: v.Notes, State: v.State, VCPUs: v.VCPUs,
 			StartupMB: v.StartupMB, AssignedMB: v.AssignedMB, LatticeVMID: LatticeVMID(v.Notes),
+			IPs: GuestIPs(v.IPs), MACs: GuestMACs(v.MACs),
 		})
 	}
 	for _, v := range raw.Volumes {
@@ -144,6 +148,45 @@ func (c *Collector) Capacity(ctx context.Context) (protocol.Capacity, error) {
 	}
 	return out, nil
 }
+
+// GuestIPs cleans a VM's adapter IPAddresses (the guest's KVP data) for
+// host_capacity: each address parsed and printed canonically (IPv4 and
+// IPv6), IPv6 link-local (fe80::/10) and anything unparseable dropped,
+// duplicates removed, order kept. Never nil.
+func GuestIPs(in []string) []string {
+	out := []string{}
+	for _, s := range in {
+		a, err := netip.ParseAddr(strings.TrimSpace(s))
+		if err != nil || (a.Is6() && !a.Is4In6() && a.IsLinkLocalUnicast()) {
+			continue
+		}
+		if c := a.Unmap().WithZone("").String(); !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// GuestMACs turns Hyper-V's "00155D0A0B0C" into "00:15:5d:0a:0b:0c", the
+// form seed network-config uses. An all-zero MAC (a dynamic MAC not yet
+// assigned: the VM has never started) and anything not 12 hex digits are
+// dropped, as are duplicates. Never nil.
+func GuestMACs(in []string) []string {
+	out := []string{}
+	for _, s := range in {
+		m := strings.ToLower(strings.NewReplacer("-", "", ":", "", ".", "").Replace(strings.TrimSpace(s)))
+		if !reHexMAC.MatchString(m) || m == "000000000000" {
+			continue
+		}
+		c := m[0:2] + ":" + m[2:4] + ":" + m[4:6] + ":" + m[6:8] + ":" + m[8:10] + ":" + m[10:12]
+		if !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+var reHexMAC = regexp.MustCompile(`^[0-9a-f]{12}$`)
 
 func (c *Collector) lastCapacity() *capacityRaw {
 	c.mu.Lock()

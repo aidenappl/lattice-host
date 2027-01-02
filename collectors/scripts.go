@@ -9,8 +9,19 @@ const scriptCapacity = `
 $cs = Get-CimInstance Win32_ComputerSystem
 $vms = @()
 if (Get-Command Get-VM -ErrorAction SilentlyContinue) {
+  # Every VM's adapters in one call (cheap on hosts with many VMs), grouped
+  # by VM id. IPAddresses is the guest's KVP data: empty while the VM is off
+  # or without integration services.
+  $nics = @{}
+  @(Get-VMNetworkAdapter -VMName * -ErrorAction SilentlyContinue) | ForEach-Object {
+    $k = $_.VMId.ToString()
+    if (-not $nics.ContainsKey($k)) { $nics[$k] = New-Object System.Collections.ArrayList }
+    [void]$nics[$k].Add($_)
+  }
   $vms = @(Get-VM | ForEach-Object {
     $vm = $_
+    $n = @()
+    if ($nics.ContainsKey($vm.Id.ToString())) { $n = @($nics[$vm.Id.ToString()]) }
     [pscustomobject]@{
       hv_id = $vm.Id.Guid; name = $vm.Name; notes = $vm.Notes; state = $vm.State.ToString()
       vcpus = $vm.ProcessorCount
@@ -20,7 +31,8 @@ if (Get-Command Get-VM -ErrorAction SilentlyContinue) {
         $v = $null; try { $v = Get-VHD -Path $_.Path } catch {}
         [pscustomobject]@{ path = $_.Path; size_bytes = [int64]$v.FileSize; max_bytes = [int64]$v.Size }
       })
-      macs = @(Get-VMNetworkAdapter -VM $vm | ForEach-Object { $_.MacAddress })
+      macs = @($n | ForEach-Object { [string]$_.MacAddress })
+      ips = @($n | ForEach-Object { $_.IPAddresses } | Where-Object { $_ } | ForEach-Object { [string]$_ })
     }
   })
 }
